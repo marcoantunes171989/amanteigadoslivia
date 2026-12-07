@@ -115,3 +115,30 @@ test('assertRecursoEmpresa: permite recurso da empresa da sessão', async () => 
   };
   await assertRecursoEmpresa(queryable, 'tab_produto_empresa', 'id_produto', 'p1', 'empresa-a');
 });
+
+test('assertRecursoEmpresa: venda órfã existente é vinculada à empresa da sessão', async () => {
+  resetEmpresaVinculosCacheForTests();
+  const inserts = [];
+  const queryable = {
+    async query(sql, params = []) {
+      if (String(sql).includes('information_schema.tables')) {
+        return { rows: [{ '?column?': 1 }] };
+      }
+      if (String(sql).includes('FROM public.tab_venda_empresa')) {
+        return { rows: [] };
+      }
+      if (String(sql).includes('FROM app.tab_venda')) {
+        return { rows: [{ ok: 1 }] };
+      }
+      if (String(sql).includes('INSERT INTO public.tab_venda_empresa')) {
+        inserts.push(params);
+        return { rows: [] };
+      }
+      return { rows: [] };
+    },
+  };
+  await assertRecursoEmpresa(queryable, 'tab_venda_empresa', 'id_venda', 'v2', 'empresa-a');
+  assert.equal(inserts.length, 1);
+  assert.equal(inserts[0][0], 'v2');
+  assert.equal(inserts[0][1], 'empresa-a');
+});

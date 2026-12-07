@@ -1,9 +1,11 @@
 import { randomUUID } from 'node:crypto';
 import { getCatalogPayload } from './catalog.js';
 import { AdminError, mapDatabaseError } from './admin-errors.js';
+import { resolveSelecao, sanitizeObservacao } from './produto-opcoes.js';
 import { withTransaction } from './db-tx.js';
 import { CHECKOUT_MESSAGES, CHECKOUT_NAME_MIN, normalizeCustomerName } from '../../ui-core.js';
 import { EMPRESA_PADRAO_ID, ensureEmpresaSupport } from './empresa.js';
+import { linkVendaEmpresa } from './empresa-scope.js';
 import { normalizeWhatsAppPhone, whatsappPhoneLookupKeys } from './whatsapp.js';
 import {
   endExclusiveOfBoundary,
@@ -100,6 +102,28 @@ function effectiveUnitCentavos(product) {
   return regular;
 }
 
+/**
+ * Preço e descrição de uma linha do pedido. Opções (ponto da carne, adicionais...) são validadas e
+ * precificadas aqui a partir do cadastro do produto, nunca pelo valor que veio do navegador.
+ */
+export function priceVendaItem(product, raw, quantidade) {
+  const base = effectiveUnitCentavos(product);
+  if (base == null || base < 0) {
+    throw new AdminError(400, 'validation_error', 'Produto sem preço vigente.');
+  }
+  const selecao = resolveSelecao(product.details?.opcoes, raw?.opcoes);
+  const observacao = product.details?.permite_observacao === true ? sanitizeObservacao(raw?.observacao) : '';
+  const unitario = base + selecao.extraCentavos;
+  const detalheNome = [selecao.resumo, observacao ? `Obs: ${observacao}` : ''].filter(Boolean).join(' | ');
+  return {
+    id_produto: product.id,
+    nome_produto: detalheNome ? `${product.name} (${detalheNome})` : product.name,
+    quantidade,
+    valor_unitario_centavos: unitario,
+    valor_total_centavos: unitario * quantidade,
+  };
+}
+
 export async function captureVenda(pool, payload = {}) {
   const chave = typeof payload.chave_idempotencia === 'string' ? payload.chave_idempotencia.trim() : '';
   if (!chave) {
@@ -175,19 +199,9 @@ export async function captureVenda(pool, payload = {}) {
         if (!Number.isInteger(quantidade) || quantidade <= 0) {
           throw new AdminError(400, 'validation_error', 'Quantidade inválida.');
         }
-        const unitario = effectiveUnitCentavos(product);
-        if (unitario == null || unitario < 0) {
-          throw new AdminError(400, 'validation_error', 'Produto sem preço vigente.');
-        }
-        const itemTotal = unitario * quantidade;
-        total += itemTotal;
-        resolved.push({
-          id_produto: product.id,
-          nome_produto: product.name,
-          quantidade,
-          valor_unitario_centavos: unitario,
-          valor_total_centavos: itemTotal,
-        });
+        const priced = priceVendaItem(product, raw, quantidade);
+        total += priced.valor_total_centavos;
+        resolved.push(priced);
       }
 
       const idVenda = payload.id_venda || randomUUID();
@@ -238,25 +252,15 @@ export async function captureVenda(pool, payload = {}) {
       if (numberingReady) {
         numeroPedido = await attachNumeroPedido(client, { idVenda, telefone: telefoneCliente });
       }
-      // SaaS: associa empresa sem alterar demais campos (nullable / backfill).
-      if (await ensureEmpresaSupport(client)) {
-        const idEmpresa = payload.id_empresa || EMPRESA_PADRAO_ID;
-        await client.query(
-          `-- op:set_venda_empresa
-            UPDATE app.tab_venda
-            SET id_empresa = COALESCE(id_empresa, $2)
-            WHERE id_venda = $1
-          `,
-          [idVenda, idEmpresa],
-        ).catch(() => null);
-        await client.query(
-          `-- op:set_pedido_numero_empresa
-            UPDATE public.tab_pedido_numero
-            SET id_empresa = COALESCE(id_empresa, $2)
-            WHERE id_venda = $1
-          `,
-          [idVenda, idEmpresa],
-        ).catch(() => null);
+      // SaaS: vínculo em public.tab_venda_empresa (NÃO atualizar app.tab_venda.id_empresa —
+      // coluna draft 0009b; se não existir, o erro aborta a transaction no Postgres).
+      const idEmpresa = payload.id_empresa || EMPRESA_PADRAO_ID;
+      try {
+        await linkVendaEmpresa(client, idVenda, idEmpresa);
+      } catch (linkError) {
+        if (linkError?.code !== '42501' && linkError?.code !== '42P01' && linkError?.code !== '25P02') {
+          throw linkError;
+        }
       }
       return {
         duplicated: false,
@@ -285,6 +289,8 @@ export async function captureVenda(pool, payload = {}) {
           `,
           [existing.rows[0].id_venda],
         );
+        const idEmpresa = payload.id_empresa || EMPRESA_PADRAO_ID;
+        await linkVendaEmpresa(pool, existing.rows[0].id_venda, idEmpresa);
         return { duplicated: true, venda: publicSale({ ...existing.rows[0], numero_pedido: null }, itens.rows) };
       }
     }
@@ -330,7 +336,7 @@ export async function listVendas(queryable, query = {}, { now = new Date() } = {
   }
   if (query.id_empresa) {
     params.push(String(query.id_empresa));
-    // Isola via vínculo (fonte de verdade multi-tenant); não incluir vendas de outras lojas.
+    // Isolamento só via vínculo (app.tab_venda.id_empresa é draft e pode não existir).
     sql += ` AND EXISTS (
       SELECT 1 FROM public.tab_venda_empresa ve
       WHERE ve.id_venda = v.id_venda AND ve.id_empresa = $${params.length}

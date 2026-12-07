@@ -3,6 +3,7 @@ import { test } from 'node:test';
 import {
   createCategoria,
   createProduto,
+  describeProdutoCadastro,
   executeAdminAction,
   getAdminCatalog,
   setCategoriaAtivo,
@@ -12,6 +13,7 @@ import {
   updateProduto,
 } from './admin-catalog.js';
 import { AdminError } from './admin-errors.js';
+import { listProdutoHistorico } from './admin-audit.js';
 
 function op(sql) {
   const match = String(sql).match(/-- op:([a-z_]+)/);
@@ -112,6 +114,8 @@ function createMemoryPool() {
           ativo: params[5],
           destaque: params[6],
           ordem_exibicao: params[7],
+          data_criacao: nextTime(),
+          data_atualizacao: nextTime(),
         };
         data.produtos.push(row);
         return { rows: [row] };
@@ -131,6 +135,7 @@ function createMemoryPool() {
         row.ativo = params[5];
         row.destaque = params[6];
         row.ordem_exibicao = params[7];
+        row.data_atualizacao = nextTime();
         return { rows: [row] };
       }
       case 'set_produto_ativo': {
@@ -391,4 +396,132 @@ test('executeAdminAction routes category and product commands', async () => {
     id: produto.produto.id_produto,
   });
   assert.equal(featured.produto.destaque, true);
+});
+
+test('editar produto e reabrir o catálogo devolve todos os campos gravados', async () => {
+  const pool = createMemoryPool();
+  const doces = await createCategoria(pool, { nome: 'Doces' });
+  const salgados = await createCategoria(pool, { nome: 'Salgados' });
+  const produto = await createProduto(pool, {
+    id_categoria: doces.id_categoria,
+    nome: 'Bolo de cenoura',
+    slug: 'bolo-de-cenoura',
+    descricao: 'Tradicional',
+    ordem: 10,
+    ativo: true,
+    destaque: true,
+    preco_normal: '19,90',
+    preco_promocional: '15,00',
+    promocao_ativa: true,
+    url_imagem_principal: 'https://example.com/bolo.jpg',
+  });
+
+  await updateProduto(pool, produto.id_produto, {
+    id_categoria: salgados.id_categoria,
+    nome: 'Pão francês',
+    slug: 'pao-frances',
+    descricao: 'Assado no dia',
+    ordem: 4,
+    ativo: false,
+    destaque: false,
+    preco_normal: '8,50',
+    preco_promocional: '',
+    promocao_ativa: false,
+    url_imagem_principal: 'https://example.com/pao.jpg',
+  });
+
+  const reaberto = (await getAdminCatalog(pool)).produtos.find((item) => item.id_produto === produto.id_produto);
+  assert.equal(reaberto.nome_produto, 'Pão francês');
+  assert.equal(reaberto.slug_produto, 'pao-frances');
+  assert.equal(reaberto.id_categoria, salgados.id_categoria);
+  assert.equal(reaberto.descricao_produto, 'Assado no dia');
+  assert.equal(reaberto.ordem_exibicao, 4);
+  assert.equal(reaberto.ativo, false);
+  assert.equal(reaberto.destaque, false);
+  assert.equal(reaberto.preco_normal, '8,50');
+  assert.equal(reaberto.preco_promocional, '');
+  assert.equal(reaberto.promocao_ativa, false);
+  assert.equal(reaberto.url_imagem_principal, 'https://example.com/pao.jpg');
+  assert.ok(reaberto.data_criacao);
+  assert.ok(reaberto.data_atualizacao);
+  assert.ok(new Date(reaberto.data_atualizacao) >= new Date(reaberto.data_criacao));
+});
+
+test('histórico descreve valor de venda, oferta e os demais campos', () => {
+  const relato = describeProdutoCadastro({
+    nome_produto: 'Bolo',
+    slug_produto: 'bolo',
+    nome_categoria: 'Doces',
+    id_categoria: 'c1',
+    descricao_produto: 'Tradicional',
+    ordem_exibicao: 1,
+    ativo: true,
+    destaque: false,
+    url_imagem_principal: '',
+    preco_normal: '19,90',
+    preco_promocional: '',
+    promocao_ativa: false,
+    data_criacao: '2026-01-01T00:00:00.000Z',
+  }, {
+    nome: 'Bolo',
+    slug: 'bolo',
+    id_categoria: 'c2',
+    descricao: 'Tradicional',
+    ordem: 1,
+    ativo: true,
+    destaque: true,
+    url_imagem_principal: '',
+    preco_normal: '21,00',
+    preco_promocional: '18,00',
+    promocao_ativa: true,
+    aplicar: 'agendar',
+    data_agendada: '2026-12-01',
+    hora_agendada: '18:30',
+  }, [
+    { id_categoria: 'c1', nome_categoria: 'Doces' },
+    { id_categoria: 'c2', nome_categoria: 'Salgados' },
+  ]);
+  assert.deepEqual(relato.alteracoes.map((item) => item.campo), [
+    'Categoria',
+    'Destaque',
+    'Valor de venda',
+    'Oferta',
+    'Agendamento',
+  ]);
+  const venda = relato.alteracoes.find((item) => item.campo === 'Valor de venda');
+  const oferta = relato.alteracoes.find((item) => item.campo === 'Oferta');
+  assert.equal(venda.antes, '19,90');
+  assert.equal(venda.depois, '21,00');
+  assert.equal(oferta.antes, 'Sem oferta');
+  assert.equal(oferta.depois, 'Ativa 18,00');
+  assert.equal(relato.data_cadastro, '2026-01-01T00:00:00.000Z');
+  assert.match(relato.resumo, /Valor de venda: 19,90 → 21,00/);
+});
+
+test('histórico do produto devolve o usuário e os campos alterados', async () => {
+  const eventos = await listProdutoHistorico({
+    async query(sql, params) {
+      assert.match(String(sql), /list_historico_produto/);
+      assert.equal(params[0], 'p1');
+      return {
+        rows: [{
+          id_auditoria: 'a1',
+          acao: 'EDITAR_PRODUTO',
+          descricao_evento: 'Valor de venda: 19,90 → 21,00',
+          detalhes_json: JSON.stringify({
+            data_cadastro: '2026-01-01T00:00:00.000Z',
+            data_alteracao: '2026-11-18T15:00:00.000Z',
+            alteracoes: [{ campo: 'Valor de venda', antes: '19,90', depois: '21,00' }],
+          }),
+          data_evento: '2026-11-18T15:00:00.000Z',
+          nome_usuario: 'Maria',
+          email_usuario: 'maria@loja.test',
+        }],
+      };
+    },
+  }, 'p1');
+  assert.equal(eventos[0].usuario, 'Maria');
+  assert.equal(eventos[0].alteracoes[0].campo, 'Valor de venda');
+  assert.equal(eventos[0].alteracoes[0].depois, '21,00');
+  assert.equal(eventos[0].data_cadastro, '2026-01-01T00:00:00.000Z');
 });

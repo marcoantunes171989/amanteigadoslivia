@@ -93,6 +93,7 @@ test('admin router exposes a static map of public URLs', () => {
   assert.equal(ADMIN_ROUTES['alteracoes-agendadas'], handleAdminAlteracoes);
   assert.equal(ADMIN_ROUTES.publicacoes, handleAdminPublicacoes);
   assert.equal(ADMIN_ROUTES['imagens/upload-url'], handleAdminUploadUrl);
+  assert.ok(ADMIN_ROUTES['imagens/bin']);
   assert.equal(ADMIN_ROUTES.conteudo, handleAdminConteudo);
   assert.equal(ADMIN_ROUTES.solicitacoes, handleAdminSolicitacoes);
   assert.deepEqual(Object.keys(ADMIN_ROUTES).sort(), [
@@ -100,6 +101,8 @@ test('admin router exposes a static map of public URLs', () => {
     'auditoria',
     'catalogo',
     'conteudo',
+    'empresa',
+    'imagens/bin',
     'imagens/upload-url',
     'login',
     'logout',
@@ -124,6 +127,8 @@ test('interno router exposes only the two worker jobs', () => {
 test('admin path is read from URL, query string or slug array', () => {
   assert.equal(adminPathFromRequest({ url: '/api/admin/login' }), 'login');
   assert.equal(adminPathFromRequest({ url: '/api/admin/imagens/upload-url?x=1' }), 'imagens/upload-url');
+  assert.equal(adminPathFromRequest({ url: '/api/admin/imagens/bin/11111111-1111-4111-8111-111111111111?pasta=produtos' }), 'imagens/bin');
+  assert.equal(adminPathFromRequest({ query: { slug: 'imagens/bin/11111111-1111-4111-8111-111111111111' } }), 'imagens/bin');
   assert.equal(adminPathFromRequest({ query: { slug: 'catalogo' } }), 'catalogo');
   assert.equal(adminPathFromRequest({ query: { slug: ['imagens', 'upload-url'] } }), 'imagens/upload-url');
   assert.equal(adminPathFromRequest({ query: { path: 'alteracoes-agendadas' } }), 'alteracoes-agendadas');

@@ -3,6 +3,7 @@ import { test } from 'node:test';
 import {
   COOKIE_NAME,
   buildSessionCookie,
+  isSecureRequest,
   passwordsMatch,
   signSession,
   verifySession,
@@ -58,6 +59,21 @@ test('rejects expired sessions', () => {
   const now = 1_000_000;
   const token = signSession(SECRET, now);
   assert.equal(verifySession(token, SECRET, now + (12 * 60 * 60 * 1000) + 1), false);
+});
+
+test('localhost keeps the session cookie usable when the Vercel runtime flag is set', () => {
+  const previous = process.env.VERCEL;
+  process.env.VERCEL = '1';
+  try {
+    assert.equal(isSecureRequest({ headers: { host: '127.0.0.1:3000' } }), false);
+    assert.equal(isSecureRequest({ headers: { host: 'localhost:3000' } }), false);
+    assert.equal(isSecureRequest({ headers: { host: 'localhost:3000', 'x-forwarded-proto': 'http' } }), false);
+    assert.equal(isSecureRequest({ headers: { host: 'cardapio.pedidoprime.com.br', 'x-forwarded-proto': 'https' } }), true);
+    assert.equal(isSecureRequest({ headers: { host: 'cardapio.pedidoprime.com.br' } }), true);
+  } finally {
+    if (previous === undefined) delete process.env.VERCEL;
+    else process.env.VERCEL = previous;
+  }
 });
 
 test('builds an HttpOnly SameSite=Lax cookie with Secure on HTTPS', () => {

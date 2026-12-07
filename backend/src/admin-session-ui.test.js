@@ -6,8 +6,12 @@ import {
   DIALOG_CLOSE_LABEL,
   canAccessUsuarios,
   canAccessGestao,
+  canAccessNavGroup,
   canAccessReportTab,
+  canAccessView,
   GESTAO_VIEWS,
+  SUPER_ONLY_NAV_GROUPS,
+  SUPER_ONLY_VIEWS,
   resolveAllowedReportTab,
   resolveAllowedView,
   creatablePerfisFor,
@@ -28,6 +32,16 @@ import {
   canRequestProductionPromotion,
   canEnableProductionUpdateButton,
   collapsedUserMenuExposes,
+  vendasLiveSignature,
+  solicitacoesLiveSignature,
+  shouldRunLiveOpsPoll,
+  newVendaIds,
+  LIVE_OPS_VIEWS,
+  PRODUCT_FORM_LAYOUT_ID,
+  PRODUCT_FORM_LAYOUT_KEY,
+  productFormUsesEmbalagens,
+  rememberProductFormLayout,
+  clearProductFormLayout,
   createUserMenuController,
   isProdPublishConfirmation,
   publicationBadgeClass,
@@ -90,17 +104,51 @@ test('Gestão: perfil vem da sessão, nunca do login ou do nome exibido', () => 
 
 test('Gestão: view privilegiada sem acesso cai no Dashboard; demais views não mudam', () => {
   const admin = { perfil: 'ADMIN' };
+  const gestor = { perfil: 'GESTOR' };
   const superAdmin = { perfil: 'SUPER_ADMIN', protegido: true };
-  assert.deepEqual([...GESTAO_VIEWS], ['publications', 'audit', 'users']);
+  assert.deepEqual([...GESTAO_VIEWS], ['publications', 'audit', 'users', 'empresas']);
   GESTAO_VIEWS.forEach((view) => {
     assert.equal(resolveAllowedView(view, admin), 'overview');
     assert.equal(resolveAllowedView(view, {}), 'overview');
     assert.equal(resolveAllowedView(view, null), 'overview');
     assert.equal(resolveAllowedView(view, superAdmin), view);
   });
-  assert.equal(resolveAllowedView('reports', admin), 'reports');
-  assert.equal(resolveAllowedView('sales', null), 'sales');
-  assert.equal(resolveAllowedView('overview', {}), 'overview');
+  assert.equal(resolveAllowedView('reports', admin), 'overview');
+  assert.equal(resolveAllowedView('requests', gestor), 'overview');
+  assert.equal(resolveAllowedView('sales', admin), 'sales');
+  assert.equal(resolveAllowedView('sales', null), 'overview');
+  assert.equal(resolveAllowedView('overview', admin), 'overview');
+  assert.equal(resolveAllowedView('products', gestor), 'products');
+});
+
+test('Menu lateral: Gerente/Administrador só Dashboard, Catálogo e Operação(Vendas)', () => {
+  const admin = { perfil: 'ADMIN' };
+  const gestor = { perfil: 'GESTOR' };
+  const superAdmin = { perfil: 'SUPER_ADMIN' };
+
+  for (const session of [admin, gestor]) {
+    assert.equal(canAccessNavGroup('catalogo', session), true);
+    assert.equal(canAccessNavGroup('operacao', session), true);
+    assert.equal(canAccessNavGroup('conteudo', session), false);
+    assert.equal(canAccessNavGroup('analise', session), false);
+    assert.equal(canAccessNavGroup('gestao', session), false);
+    assert.equal(canAccessView('overview', session), true);
+    assert.equal(canAccessView('categories', session), true);
+    assert.equal(canAccessView('products', session), true);
+    assert.equal(canAccessView('sales', session), true);
+    assert.equal(canAccessView('requests', session), false);
+    assert.equal(canAccessView('reports', session), false);
+    assert.equal(canAccessView('branding', session), false);
+  }
+
+  assert.deepEqual([...SUPER_ONLY_NAV_GROUPS].sort(), ['analise', 'conteudo', 'gestao']);
+  SUPER_ONLY_VIEWS.forEach((view) => {
+    assert.equal(canAccessView(view, superAdmin), true, view);
+    assert.equal(canAccessView(view, admin), false, view);
+  });
+  ['catalogo', 'operacao', 'conteudo', 'analise', 'gestao'].forEach((group) => {
+    assert.equal(canAccessNavGroup(group, superAdmin), true, group);
+  });
 });
 
 test('badges visuais de perfil', () => {
@@ -197,50 +245,36 @@ test('somente ROOT SUPER_ADMIN protegido habilita o gate de producao', () => {
   assert.equal(shortGitSha('89d0a9152a2604d71e5898040fb95b5783e5e3d0'), '89d0a9152a26');
 });
 
-test('Relatórios: sub-aba Auditoria só para SUPER_ADMIN da sessão real (fail closed)', () => {
+test('Relatórios: Análise inteira só para SUPER_ADMIN (fail closed)', () => {
   assert.equal(canAccessReportTab('auditoria', { perfil: 'SUPER_ADMIN', protegido: true }), true);
-  assert.equal(canAccessReportTab('auditoria', { perfil: 'SUPER_ADMIN', protegido: false }), true);
+  assert.equal(canAccessReportTab('visao', { perfil: 'SUPER_ADMIN', protegido: false }), true);
   assert.equal(canAccessReportTab('auditoria', { perfil: 'ADMIN' }), false);
-  assert.equal(canAccessReportTab('auditoria', { perfil: 'GESTOR' }), false);
-  assert.equal(canAccessReportTab('auditoria', { perfil: 'ROOT' }), false);
-  assert.equal(canAccessReportTab('auditoria', { perfil: null }), false);
+  assert.equal(canAccessReportTab('visao', { perfil: 'ADMIN' }), false);
+  assert.equal(canAccessReportTab('vendas', { perfil: 'GESTOR' }), false);
+  assert.equal(canAccessReportTab('produtos', { perfil: 'GESTOR' }), false);
+  assert.equal(canAccessReportTab('catalogo', { perfil: null }), false);
   assert.equal(canAccessReportTab('auditoria', {}), false);
   assert.equal(canAccessReportTab('auditoria', null), false);
-  assert.equal(canAccessReportTab('auditoria', undefined), false);
-  assert.equal(canAccessReportTab('auditoria'), false);
 });
 
-test('Relatórios: demais sub-abas continuam acessíveis para qualquer sessão', () => {
-  const sessions = [{ perfil: 'SUPER_ADMIN', protegido: true }, { perfil: 'ADMIN' }, { perfil: 'GESTOR' }, {}, null, undefined];
-  for (const session of sessions) {
-    for (const tab of ['visao', 'vendas', 'produtos']) {
-      assert.equal(canAccessReportTab(tab, session), true, `${tab} ${JSON.stringify(session)}`);
-      assert.equal(resolveAllowedReportTab(tab, session), tab, `${tab} ${JSON.stringify(session)}`);
-    }
-  }
-});
-
-test('Relatórios: Auditoria persistida ou pedida por código cai em Resumo sem acesso', () => {
+test('Relatórios: aba persistida sem acesso cai em Resumo (visao)', () => {
   assert.equal(resolveAllowedReportTab('auditoria', { perfil: 'ADMIN' }), 'visao');
-  assert.equal(resolveAllowedReportTab('auditoria', { perfil: 'GESTOR' }), 'visao');
+  assert.equal(resolveAllowedReportTab('vendas', { perfil: 'GESTOR' }), 'visao');
+  assert.equal(resolveAllowedReportTab('visao', { perfil: 'ADMIN' }), 'visao');
   assert.equal(resolveAllowedReportTab('auditoria', {}), 'visao');
-  assert.equal(resolveAllowedReportTab('auditoria', null), 'visao');
-  assert.equal(resolveAllowedReportTab('auditoria', undefined), 'visao');
   assert.equal(resolveAllowedReportTab('auditoria', { perfil: 'SUPER_ADMIN', protegido: true }), 'auditoria');
+  assert.equal(resolveAllowedReportTab('visao', { perfil: 'SUPER_ADMIN' }), 'visao');
 });
 
 test('Relatórios: UI filtra a sub-aba pelo helper, sem chip estático nem flash', () => {
   const html = readFileSync(new URL('../../admin.html', import.meta.url), 'utf8');
   const js = readFileSync(new URL('../../admin.js', import.meta.url), 'utf8');
-  // Nenhuma sub-aba de Relatórios fixa no HTML: as chips são geradas só após a sessão real.
   assert.doesNotMatch(html, /role="tab"[^>]*>\s*Auditoria/);
   assert.doesNotMatch(html, /data-report[^>]*auditoria/i);
-  // Renderização filtra pela mesma regra; o estado persistido é resolvido ao aplicar a sessão.
   assert.match(js, /\.filter\(\(\[id\]\) => canAccessReportTab\(id, session\)\)/);
-  assert.match(js, /state\.reportTab = resolveAllowedReportTab\(state\.reportTab, session\);\r?\n\s+renderAdminUser\(\);/);
+  assert.match(js, /state\.reportTab = resolveAllowedReportTab\(state\.reportTab, session\);/);
   assert.match(js, /function setReportTab\(id\)\s*\{\s*state\.reportTab = resolveAllowedReportTab\(id, currentSession\(\)\);/);
   assert.match(js, /onClick: \(\) => setReportTab\(id\)/);
-  // Nenhum caminho grava a sub-aba direto no estado sem passar pelo resolve.
   assert.doesNotMatch(js, /state\.reportTab = id;/);
 });
 
@@ -270,20 +304,85 @@ test('mensagens de PIN da UI batem com o backend', async () => {
   }
 });
 
-test('sidebar: segunda linha do cabeçalho é dinâmica, sem Homologação fixa', () => {
+test('sidebar: cabeçalho mostra só o nome do estabelecimento, sem ambiente', () => {
   const html = readFileSync(new URL('../../admin.html', import.meta.url), 'utf8');
   const brand = html.match(/<div class="sidebar-brand">[\s\S]*?<\/div>\s*<button/);
   assert.ok(brand, 'bloco sidebar-brand existe');
-  assert.match(brand[0], /<strong>Amanteigados Lívia<\/strong>/);
-  assert.match(brand[0], /<img src="assets\/logo\.jpg"/);
-  assert.match(brand[0], /<span id="sidebarAmbiente">/);
+  assert.match(brand[0], /<strong id="sidebarEmpresaNome">/);
+  assert.match(brand[0], /<img id="sidebarLogo"/);
+  assert.doesNotMatch(brand[0], /sidebarAmbiente/);
+  assert.doesNotMatch(brand[0], /Ambiente não identificado/);
   assert.doesNotMatch(brand[0], /Homologação/);
 });
 
-test('sidebar: renderização do ambiente centralizada e sem checagem por hostname', () => {
+test('sidebar: nome do estabelecimento é renderizado a partir da empresa da sessão', () => {
   const js = readFileSync(new URL('../../admin.js', import.meta.url), 'utf8');
-  assert.equal(js.split('function renderAmbiente(').length - 1, 1);
-  assert.equal(js.split("getElementById('sidebarAmbiente')").length - 1, 1);
-  assert.doesNotMatch(js, /hostname/);
-  assert.match(js, /renderAmbiente\(sessao\.ambiente\)/);
+  assert.equal(js.split('function renderSidebarBrand(').length - 1, 1);
+  assert.equal(js.split('function establishmentDisplayName(').length - 1, 1);
+  assert.match(js, /getElementById\('sidebarEmpresaNome'\)/);
+  assert.match(js, /nome_fantasia/);
+  assert.doesNotMatch(js, /sidebarAmbiente/);
+  assert.doesNotMatch(js, /function renderAmbiente\(/);
+  assert.doesNotMatch(js, /renderAmbiente\(/);
+});
+
+test('live ops: assinatura e poll só em vendas/solicitações com aba visível', () => {
+  assert.deepEqual([...LIVE_OPS_VIEWS], ['sales', 'requests']);
+  assert.equal(shouldRunLiveOpsPoll({ view: 'sales', documentHidden: false }), true);
+  assert.equal(shouldRunLiveOpsPoll({ view: 'sales', documentHidden: true }), false);
+  assert.equal(shouldRunLiveOpsPoll({ view: 'overview', documentHidden: false }), false);
+  const a = [{ id_venda: '1', status_venda: 'PENDENTE', valor_total_centavos: 100, numero_pedido: 9 }];
+  const b = [{ id_venda: '1', status_venda: 'CONFIRMADA', valor_total_centavos: 100, numero_pedido: 9 }];
+  assert.notEqual(vendasLiveSignature(a), vendasLiveSignature(b));
+  assert.deepEqual(newVendaIds(a, [...a, { id_venda: '2', status_venda: 'PENDENTE' }]), ['2']);
+  assert.equal(solicitacoesLiveSignature([{ id_solicitacao_encomenda: 's1', status_solicitacao: 'NOVA' }]).includes('s1'), true);
+});
+
+test('cadastro de produto: novo e edição usam o layout de embalagens', () => {
+  const storage = new Map();
+  const memory = {
+    getItem: (key) => (storage.has(key) ? storage.get(key) : null),
+    setItem: (key, value) => storage.set(key, String(value)),
+    removeItem: (key) => storage.delete(key),
+  };
+  assert.equal(productFormUsesEmbalagens(memory), false);
+  assert.equal(productFormUsesEmbalagens(null), false);
+  rememberProductFormLayout(memory);
+  assert.equal(memory.getItem(PRODUCT_FORM_LAYOUT_KEY), PRODUCT_FORM_LAYOUT_ID);
+  assert.equal(productFormUsesEmbalagens(memory), true);
+  clearProductFormLayout(memory);
+  assert.equal(productFormUsesEmbalagens(memory), false);
+
+  const html = readFileSync(new URL('../../admin.html', import.meta.url), 'utf8');
+  assert.match(html, /<base href="\/"\s*\/?>/);
+  const js = readFileSync(new URL('../../admin.js', import.meta.url), 'utf8');
+  const opener = js.slice(js.indexOf('function openProductForm(product)'), js.indexOf('function openProductFormEmbalagens'));
+  assert.match(opener, /openProductFormEmbalagens\(view\)/);
+  assert.doesNotMatch(opener, /openProductFormLegacy/);
+  assert.match(js, /title: product \? 'Editar produto' : 'Novo produto'/);
+  assert.match(js, /Venda e preço/);
+  assert.match(js, /Preço por kg/);
+  assert.match(js, /preco_normal: String\(resourceForm\.preco_normal\?\.value \|\| data\.get\('preco_normal'\) \|\| ''\)/);
+  assert.match(js, /alteracoes-agendadas\?status=AGENDADA/);
+  assert.match(js, /catalogo\?historico=/);
+  assert.match(js, /Histórico cadastral/);
+  assert.match(js, /Cadastrado em/);
+  assert.match(js, /text: 'Histórico'/);
+  assert.match(js, /openProductHistory\(product\)/);
+  assert.match(js, /id: 'productSearch'/);
+  assert.match(js, /applyProductQuery\(event\.target\.value\)/);
+  assert.match(js, /onSearch: \(event\) => paintHistory\(event\.target\.value\)/);
+  assert.match(js, /Buscar na descrição e nos demais campos/);
+  assert.match(js, /function productSearchText\(product\)/);
+  assert.match(js, /product\?\.descricao_produto/);
+  assert.match(js, /scheduleFields\(product\.agendamento\)/);
+  assert.match(js, /hora_agendada: agendaClock\(/);
+});
+
+test('admin.js: vendas/solicitações têm refresh silencioso com a tela aberta', () => {
+  const js = readFileSync(new URL('../../admin.js', import.meta.url), 'utf8');
+  assert.match(js, /function softRefreshLiveOps\(/);
+  assert.match(js, /function syncLiveOpsWatch\(/);
+  assert.match(js, /LIVE_OPS_POLL_MS/);
+  assert.match(js, /visibilitychange/);
 });

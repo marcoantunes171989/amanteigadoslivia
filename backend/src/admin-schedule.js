@@ -82,7 +82,9 @@ export async function scheduleChange(queryable, {
 
 export async function listScheduledChanges(queryable, query = {}) {
   const status = query.status ? String(query.status).toUpperCase() : null;
+  const idRegistro = query.id_registro ? String(query.id_registro) : '';
   const params = [];
+  const where = [];
   let sql = `-- op:list_alteracoes
     SELECT id_alteracao_agendada, id_usuario_admin, tipo_entidade, id_registro,
            dados_alteracao, data_vigencia, status_alteracao, data_criacao,
@@ -91,11 +93,34 @@ export async function listScheduledChanges(queryable, query = {}) {
   `;
   if (status && ['AGENDADA', 'APLICADA', 'CANCELADA', 'ERRO'].includes(status)) {
     params.push(status);
-    sql += ` WHERE status_alteracao = $1`;
+    where.push(`status_alteracao = $${params.length}`);
   }
+  if (idRegistro) {
+    params.push(idRegistro);
+    where.push(`id_registro = $${params.length}`);
+  }
+  if (where.length) sql += ` WHERE ${where.join(' AND ')}`;
   sql += ' ORDER BY data_vigencia ASC';
   const result = await queryable.query(sql, params);
   return result.rows;
+}
+
+export async function cancelPendingScheduledChanges(queryable, idRegistro, { exceptId = '' } = {}) {
+  if (!idRegistro) return;
+  const params = [String(idRegistro)];
+  let except = '';
+  if (exceptId) {
+    params.push(String(exceptId));
+    except = ` AND id_alteracao_agendada <> $2`;
+  }
+  await queryable.query(
+    `-- op:cancel_alteracoes_registro
+      UPDATE app.tab_alteracao_agendada
+      SET status_alteracao = 'CANCELADA', data_cancelamento = now()
+      WHERE id_registro = $1 AND status_alteracao = 'AGENDADA'${except}
+    `,
+    params,
+  );
 }
 
 export async function cancelScheduledChange(queryable, id) {

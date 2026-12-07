@@ -1,3 +1,4 @@
+import { loadDetalhesMap, saveDetalhes, sanitizeImagensExtra } from './produto-detalhes.js';
 import { randomUUID } from 'node:crypto';
 import { AdminError, mapDatabaseError } from './admin-errors.js';
 import {
@@ -147,6 +148,15 @@ export const SQL = {
     SET principal = true, texto_alternativo = COALESCE($2, texto_alternativo)
     WHERE id_imagem = $1
     RETURNING id_imagem
+  `,
+  deleteImagensSecundarias: `-- op:delete_imagens_secundarias
+    DELETE FROM app.tab_produto_imagem
+    WHERE id_produto = $1 AND principal = false
+  `,
+  insertImagemSecundaria: `-- op:insert_imagem_secundaria
+    INSERT INTO app.tab_produto_imagem (
+      id_imagem, id_produto, url_imagem, texto_alternativo, ordem_exibicao, principal
+    ) VALUES ($1, $2, $3, $4, $5, false)
   `,
   insertImagem: `-- op:insert_imagem
     INSERT INTO app.tab_produto_imagem (
@@ -355,7 +365,7 @@ function toCentavosNumber(value) {
   return typeof value === 'bigint' ? Number(value) : Number(value);
 }
 
-export function assembleAdminCatalog({ categories, products, images, prices, now = new Date() }) {
+export function assembleAdminCatalog({ categories, products, images, prices, detalhes = new Map(), now = new Date() }) {
   const imagesByProduct = groupByProduct(images);
   const pricesByProduct = groupByProduct(prices);
   const categoriesById = new Map(categories.map((item) => [String(item.id_categoria), item]));
@@ -387,6 +397,13 @@ export function assembleAdminCatalog({ categories, products, images, prices, now
       preco_promocional: formatCentavosToReais(precoPromocional),
       promocao_ativa: precoPromocional != null,
       url_imagem_principal: image?.url_imagem || null,
+      imagens_extra: (imagesByProduct.get(productId) || [])
+        .filter((row) => row.principal !== true && row.url_imagem && row.url_imagem !== image?.url_imagem)
+        .sort((a, b) => (a.ordem_exibicao ?? 0) - (b.ordem_exibicao ?? 0))
+        .map((row) => row.url_imagem),
+      detalhes: detalhes.get(productId) || {},
+      data_criacao: product.data_criacao || null,
+      data_atualizacao: product.data_atualizacao || null,
     };
   });
 
@@ -414,12 +431,14 @@ export async function getAdminCatalog(queryable) {
   const products = await queryable.query(SQL.listProdutos);
   const images = await queryable.query(SQL.listImagens);
   const prices = await queryable.query(SQL.listPrecos);
+  const detalhes = await loadDetalhesMap(queryable);
 
   return assembleAdminCatalog({
     categories: categories.rows,
     products: products.rows,
     images: images.rows,
     prices: prices.rows,
+    detalhes,
   });
 }
 
@@ -524,6 +543,15 @@ async function syncImagemPrincipal(client, idProduto, url, alt) {
   await client.query(SQL.insertImagem, [randomUUID(), idProduto, url, alt]);
 }
 
+/** Substitui as fotos adicionais do produto (a principal não muda). */
+async function syncImagensExtra(client, idProduto, urls, alt, principalUrl) {
+  const list = sanitizeImagensExtra(urls, principalUrl);
+  await client.query(SQL.deleteImagensSecundarias, [idProduto]);
+  for (let index = 0; index < list.length; index += 1) {
+    await client.query(SQL.insertImagemSecundaria, [randomUUID(), idProduto, list[index], alt, index + 1]);
+  }
+}
+
 export async function createProduto(pool, dados) {
   const input = normalizeProdutoInput(dados);
   try {
@@ -564,6 +592,12 @@ export async function createProduto(pool, dados) {
           input.url_imagem_principal,
           input.nome_produto,
         ]);
+      }
+      if (dados.imagens_extra !== undefined) {
+        await syncImagensExtra(client, produto.id_produto, dados.imagens_extra, input.nome_produto, input.url_imagem_principal);
+      }
+      if (dados.detalhes !== undefined) {
+        await saveDetalhes(client, produto.id_produto, dados.detalhes);
       }
       return produto;
     });
@@ -628,6 +662,12 @@ export async function updateProduto(pool, id, dados) {
       if (input.url_imagem_principal) {
         await syncImagemPrincipal(client, id, input.url_imagem_principal, input.nome_produto);
       }
+      if (dados.imagens_extra !== undefined) {
+        await syncImagensExtra(client, id, dados.imagens_extra, input.nome_produto, input.url_imagem_principal);
+      }
+      if (dados.detalhes !== undefined) {
+        await saveDetalhes(client, id, dados.detalhes);
+      }
       return produto;
     });
   } catch (error) {
@@ -666,6 +706,7 @@ export async function setProdutoDestaque(queryable, id, destaque) {
 export function computeProdutoAlteracaoDelta(produtoAtual, dados = {}) {
   const atual = {
     nome: produtoAtual?.nome_produto ?? '',
+    slug: produtoAtual?.slug_produto ?? '',
     descricao: produtoAtual?.descricao_produto || '',
     id_categoria: String(produtoAtual?.id_categoria ?? ''),
     ordem: Number(produtoAtual?.ordem_exibicao ?? 0),
@@ -684,6 +725,7 @@ export function computeProdutoAlteracaoDelta(produtoAtual, dados = {}) {
   };
 
   if (dados.nome !== undefined) compareSimple('nome', String(dados.nome).trim(), atual.nome);
+  if (dados.slug !== undefined) compareSimple('slug', String(dados.slug).trim(), atual.slug);
   if (dados.descricao !== undefined) compareSimple('descricao', String(dados.descricao || '').trim(), atual.descricao);
   if (dados.id_categoria !== undefined) compareSimple('id_categoria', String(dados.id_categoria), atual.id_categoria);
   if (dados.ordem !== undefined) compareSimple('ordem', Number(dados.ordem), atual.ordem);
@@ -713,6 +755,87 @@ export function computeProdutoAlteracaoDelta(produtoAtual, dados = {}) {
   }
 
   return delta;
+}
+
+// O agendamento de produto guarda sempre o valor de venda (preço, promoção)
+// junto com a data e a hora. Os demais campos continuam só no delta, para não
+// reverter uma edição manual feita antes do horário.
+export function buildProdutoAgendamento(produtoAtual, dados = {}) {
+  const delta = produtoAtual ? computeProdutoAlteracaoDelta(produtoAtual, dados) : {};
+  const promocaoAtiva = dados.promocao_ativa === undefined
+    ? Boolean(produtoAtual?.promocao_ativa)
+    : parseBoolean(dados.promocao_ativa, false);
+  const precoNormal = String(dados.preco_normal ?? '').trim()
+    || formatCentavosToReais(produtoAtual?.preco_normal_centavos);
+  const precoPromoInformado = String(dados.preco_promocional ?? '').trim();
+  const precoPromo = precoPromoInformado
+    || (promocaoAtiva ? formatCentavosToReais(produtoAtual?.preco_promocional_centavos) : '');
+  const hora = String(dados.hora_agendada || '').trim();
+  const horaCurta = hora.match(/^(\d{2}):(\d{2})/);
+  return {
+    ...delta,
+    preco_normal: precoNormal,
+    promocao_ativa: promocaoAtiva,
+    preco_promocional: promocaoAtiva ? precoPromo : '',
+    data_agendada: String(dados.data_agendada || '').trim(),
+    hora_agendada: horaCurta ? `${horaCurta[1]}:${horaCurta[2]}` : hora,
+  };
+}
+
+function textoCampo(value) {
+  if (value == null) return '—';
+  const text = String(value).trim();
+  return text || '—';
+}
+
+function ofertaTexto(ativa, preco) {
+  return ativa ? `Ativa ${textoCampo(preco) === '—' ? '' : preco}`.trim() : 'Sem oferta';
+}
+
+// Relato auditável da alteração cadastral: valor de venda, oferta e os demais campos.
+export function describeProdutoCadastro(antes, dados = {}, categorias = []) {
+  const nomeCategoria = (id) => {
+    const found = (categorias || []).find((item) => String(item.id_categoria) === String(id || ''));
+    return found?.nome_categoria || (id ? String(id) : '');
+  };
+  const depoisAtivo = dados.ativo === undefined ? undefined : parseBoolean(dados.ativo, true);
+  const depoisDestaque = dados.destaque === undefined ? undefined : parseBoolean(dados.destaque, false);
+  const depoisOferta = dados.promocao_ativa === undefined && dados.preco_promocional === undefined
+    ? undefined
+    : parseBoolean(dados.promocao_ativa, false);
+  const campos = [
+    ['Nome', antes?.nome_produto, dados.nome],
+    ['Slug', antes?.slug_produto, dados.slug],
+    ['Categoria', antes ? (antes.nome_categoria || nomeCategoria(antes.id_categoria)) : undefined, dados.id_categoria === undefined ? undefined : nomeCategoria(dados.id_categoria)],
+    ['Descrição', antes?.descricao_produto, dados.descricao],
+    ['Ordem', antes?.ordem_exibicao, dados.ordem],
+    ['Ativo', antes ? (antes.ativo === false ? 'Não' : 'Sim') : undefined, depoisAtivo === undefined ? undefined : (depoisAtivo ? 'Sim' : 'Não')],
+    ['Destaque', antes ? (antes.destaque ? 'Sim' : 'Não') : undefined, depoisDestaque === undefined ? undefined : (depoisDestaque ? 'Sim' : 'Não')],
+    ['Imagem', antes?.url_imagem_principal, dados.url_imagem_principal],
+    ['Valor de venda', antes?.preco_normal, dados.preco_normal],
+    ['Oferta', antes ? ofertaTexto(antes.promocao_ativa, antes.preco_promocional) : undefined, depoisOferta === undefined ? undefined : ofertaTexto(depoisOferta, dados.preco_promocional)],
+  ];
+  if (dados.aplicar === 'agendar') {
+    campos.push(['Agendamento', undefined, `${dados.data_agendada || ''} ${dados.hora_agendada || ''}`.trim()]);
+  }
+  const alteracoes = [];
+  for (const [campo, anterior, proximo] of campos) {
+    if (proximo === undefined) continue;
+    const antesTexto = textoCampo(anterior);
+    const depoisTexto = textoCampo(proximo);
+    if (antes && antesTexto === depoisTexto) continue;
+    if (!antes && depoisTexto === '—') continue;
+    alteracoes.push({ campo, antes: antes ? antesTexto : '—', depois: depoisTexto });
+  }
+  const resumo = alteracoes.length
+    ? alteracoes.map((item) => `${item.campo}: ${item.antes} → ${item.depois}`).join('; ')
+    : 'Cadastro salvo sem mudança de dados.';
+  return {
+    resumo,
+    alteracoes,
+    data_cadastro: antes?.data_criacao || null,
+    data_alteracao: new Date().toISOString(),
+  };
 }
 
 export async function executeAdminAction(pool, payload = {}) {

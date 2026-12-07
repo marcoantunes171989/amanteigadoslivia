@@ -40,3 +40,6 @@ Thumbs.db
 Desktop.ini
 .vercel
 .env*
+
+# Ferramentas locais do editor/assistente (pré-visualização local)
+.claude/

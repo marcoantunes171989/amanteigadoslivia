@@ -54,6 +54,45 @@ export async function recordAudit(queryable, event = {}) {
   return id;
 }
 
+export async function listProdutoHistorico(queryable, idProduto) {
+  if (!queryable || typeof queryable.query !== 'function' || !idProduto) return [];
+  const result = await queryable.query(
+    `-- op:list_historico_produto
+      SELECT a.id_auditoria, a.acao, a.descricao_evento, a.detalhes_json, a.data_evento,
+             u.nome_usuario, u.email_usuario
+      FROM app.tab_auditoria_admin a
+      LEFT JOIN app.tab_usuario_admin u ON u.id_usuario_admin = a.id_usuario_admin
+      WHERE a.entidade = 'produto'
+        AND a.id_registro = $1
+        AND a.sucesso = true
+      ORDER BY a.data_evento DESC
+      LIMIT 40
+    `,
+    [String(idProduto)],
+  );
+  return (result.rows || []).map((row) => {
+    let detalhes = row.detalhes_json;
+    if (typeof detalhes === 'string') {
+      try {
+        detalhes = JSON.parse(detalhes);
+      } catch {
+        detalhes = {};
+      }
+    }
+    detalhes = detalhes && typeof detalhes === 'object' ? detalhes : {};
+    return {
+      id_auditoria: row.id_auditoria,
+      acao: row.acao,
+      quando: row.data_evento,
+      usuario: row.nome_usuario || row.email_usuario || 'Usuário',
+      resumo: row.descricao_evento || '',
+      alteracoes: Array.isArray(detalhes.alteracoes) ? detalhes.alteracoes : [],
+      data_cadastro: detalhes.data_cadastro || null,
+      data_alteracao: detalhes.data_alteracao || row.data_evento,
+    };
+  });
+}
+
 export const AUDIT_PAGE_LIMIT = 10;
 export const AUDIT_CSV_MAX_ROWS = 300;
 

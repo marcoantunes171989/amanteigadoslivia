@@ -50,6 +50,13 @@
       if (order?.numero_pedido) {
         const params = new URLSearchParams({ numero: String(order.numero_pedido) });
         if (order.telefone) params.set('telefone', String(order.telefone).replace(/\D/g, ''));
+        try {
+          const empresa = window.AmanteigadosStorefrontTheme?.empresaSlug
+            || new URLSearchParams(window.location.search).get('empresa')
+            || (String(window.location.pathname || '').match(/^\/loja\/([a-z0-9-]+)/i) || [])[1]
+            || '';
+          if (empresa) params.set('empresa', String(empresa).toLowerCase());
+        } catch { /* ignore */ }
         el.setAttribute('href', `/acompanhar?${params.toString()}`);
         el.setAttribute(
           'aria-label',

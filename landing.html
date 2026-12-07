@@ -2,7 +2,12 @@
 <html lang="pt-BR">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Nunito:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="/typography.css?v=1">
+<script src="/no-zoom.js?v=30"></script>
 <title>PedidoPrime | Cardápio online com pedidos pelo WhatsApp</title>
 <style>
 :root{--bg:#fbfaf7;--surface:#fff;--text:#1d2b25;--muted:#5d6b64;--brand:#128c4a;--brand-d:#0b6b38;--accent:#ffb703;--line:#e6e3da;--soft:#e9f6ee;--chat:#e7ddd0;--bubble:#fff;--out:#d9fdd3;
@@ -11,7 +16,7 @@ box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:en
 :root[data-theme="dark"]{--bg:#0f1713;--surface:#17221c;--text:#eaf3ee;--muted:#9db0a6;--brand:#2fd37a;--brand-d:#25b565;--line:#27362d;--soft:#16281e;--chat:#0e1a14;--bubble:#202c25;--out:#005c4b}
 *,*::before,*::after{box-sizing:border-box}
 html{scroll-behavior:smooth;scroll-padding-top:calc(env(safe-area-inset-top,0px) + 72px)}
-body{margin:0;background:var(--bg);color:var(--text);font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;line-height:1.6;-webkit-text-size-adjust:100%}
+body{margin:0;background:var(--bg);color:var(--text);font-family:var(--font-sans);line-height:1.6;-webkit-text-size-adjust:100%}
 img,svg{max-width:100%}
 a{color:inherit}
 .wrap{width:100%;max-width:1120px;margin:0 auto;padding:0 clamp(16px,4vw,32px)}
@@ -82,6 +87,19 @@ footer{border-top:1px solid var(--line);padding:32px 0;color:var(--muted);font-s
 @media (max-width:560px){.g3,.g4{grid-template-columns:1fr}.btn{width:100%}.nav .btn{width:auto}.phones{gap:10px}.phone:nth-child(2){margin-top:24px}.foot{flex-direction:column}}
 @media (min-width:1400px){.wrap{max-width:1240px}}
 @media (prefers-reduced-motion:reduce){*{transition:none!important;scroll-behavior:auto!important}}
+/* Responsivo: alvos de toque de 44px, cabeçalho sem quebra no celular e textos legíveis */
+@media (min-width:901px){.links a:not(.btn){display:inline-flex;align-items:center;min-height:44px;padding:0 4px}}
+.logo{min-height:44px}
+summary{display:flex;align-items:center;min-height:44px;gap:10px}
+summary::-webkit-details-marker{display:none}
+summary::after{content:"+";margin-left:auto;font-size:1.25rem;line-height:1;color:var(--brand);flex:none}
+details[open] summary::after{content:"−"}
+details{padding:6px 20px}
+details[open]{padding-bottom:16px}
+.item small{font-size:.72rem}
+.nav .btn{white-space:nowrap;gap:.28em}
+:focus-visible{outline:3px solid var(--brand);outline-offset:3px}
+@media (max-width:420px){.logo{font-size:1.1rem}.nav{gap:10px}.nav .btn.sm{padding:0 14px;font-size:.92rem}.nav .btn .hide-xs{display:none}}
 </style>
 </head>
 <body>
@@ -90,7 +108,7 @@ footer{border-top:1px solid var(--line);padding:32px 0;color:var(--muted);font-s
 <a class="logo" href="#topo"><i>P</i>PedidoPrime</a>
 <nav class="links" aria-label="Principal">
 <a href="#como">Como funciona</a><a href="#recursos">Recursos</a><a href="#faq">Dúvidas</a>
-<a class="btn sm" href="https://wa.me/5518996075887?text=Quero%20conhecer%20o%20PedidoPrime">Falar no WhatsApp</a>
+<a class="btn sm" href="https://wa.me/5518996075887?text=Quero%20conhecer%20o%20PedidoPrime"><span class="hide-xs">Falar no</span>WhatsApp</a>
 </nav>
 </div>
 </header>
@@ -103,8 +121,9 @@ footer{border-top:1px solid var(--line);padding:32px 0;color:var(--muted);font-s
 <h1>Seu cardápio online. Os pedidos chegam direto no WhatsApp.</h1>
 <p class="lead">Sem aplicativo para baixar e sem taxa por pedido. Seu cliente escolhe, envia, e você e ele acompanham tudo pela conversa.</p>
 <div class="cta">
-<a class="btn" href="https://wa.me/5518996075887?text=Quero%20criar%20meu%20card%C3%A1pio">Quero meu cardápio</a>
-<a class="btn ghost" href="#como">Ver como funciona</a>
+<a class="btn" href="/produtos">Ver cardápio</a>
+<a class="btn ghost" href="/admin">Acessar painel</a>
+<a class="btn ghost" href="https://wa.me/5518996075887?text=Quero%20criar%20meu%20card%C3%A1pio">Quero meu cardápio</a>
 </div>
 <div class="proof"><span>Pronto em minutos</span><span>Sua cor e seu logo</span><span>Funciona em qualquer celular</span></div>
 </div>

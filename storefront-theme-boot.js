@@ -27,6 +27,7 @@
     if (tema.cor_fundo) root.style.setProperty('--creme', tema.cor_fundo);
     if (tema.cor_texto) root.style.setProperty('--texto', tema.cor_texto);
     if (tema.cor_destaque) root.style.setProperty('--dourado', tema.cor_destaque);
+    if (tema.segmento) document.documentElement.setAttribute('data-segmento', String(tema.segmento).replace(/[^a-z0-9-]/g, ''));
     var meta = document.querySelector('meta[name="theme-color"]');
     if (meta && tema.cor_primaria) meta.setAttribute('content', tema.cor_primaria);
   }

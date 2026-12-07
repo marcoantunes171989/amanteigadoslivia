@@ -185,11 +185,13 @@ test('escrita invalida o frescor: o cache é pintado e a view é revalidada', as
   await pending;
 });
 
-test('Dashboard: catálogo fresco é reaproveitado e só o período é revalidado', async () => {
+test('Dashboard: catálogo fresco é reaproveitado e só o período vencido é revalidado', async () => {
   assert.deepEqual(VIEW_RESOURCES.overview, ['catalog', 'dashboard']);
+  assert.ok(VIEW_CACHE_TTL_MS.dashboard < VIEW_CACHE_TTL_MS.catalog, 'dashboard vence antes do catálogo');
   const t = setup('categories');
   t.cache.mark('catalog', 'default');
   t.cache.mark('dashboard', 'default');
+  t.clock.t = VIEW_CACHE_TTL_MS.dashboard + 1;
   t.setView('overview');
   const pending = t.nav.enter('overview');
   assert.deepEqual(t.paints, ['overview'], 'Dashboard aparece com o último conhecido');
@@ -197,6 +199,22 @@ test('Dashboard: catálogo fresco é reaproveitado e só o período é revalidad
   t.respond('dashboard');
   await pending;
   assert.deepEqual(t.paints, ['overview', 'overview']);
+});
+
+test('Dashboard: ir e voltar dentro da janela não refaz as consultas pesadas', async () => {
+  const t = setup('categories');
+  t.cache.mark('catalog', 'default');
+  t.cache.mark('dashboard', 'default');
+  t.clock.t = VIEW_CACHE_TTL_MS.dashboard - 1;
+  t.setView('overview');
+  await t.nav.enter('overview');
+  assert.deepEqual(t.paints, ['overview'], 'mostra o que já tem');
+  assert.equal(t.calls.length, 0, 'nenhuma chamada ao servidor');
+  t.cache.invalidateAll();
+  t.setView('categories');
+  t.setView('overview');
+  t.nav.enter('overview');
+  assert.deepEqual(t.calls.map((call) => call.name).sort(), ['catalog', 'dashboard'], 'depois de uma escrita, revalida tudo');
 });
 
 test('createViewCache: chave diferente não reaproveita dados de outro filtro', () => {
@@ -259,7 +277,7 @@ test('admin.js: escrita (não GET) invalida o cache em memória; logout limpa da
   const js = readFileSync(new URL('../../admin.js', import.meta.url), 'utf8');
   const requestBody = js.slice(js.indexOf('async function request(url'), js.indexOf('const response = await fetch(url'));
   assert.match(requestBody, /options\.method && options\.method !== 'GET'\) viewCache\.invalidateAll\(\)/);
-  const loginBody = js.slice(js.indexOf('function showLogin() {'), js.indexOf('function renderAmbiente'));
+  const loginBody = js.slice(js.indexOf('function showLogin() {'), js.indexOf('async function showApp()'));
   assert.match(loginBody, /clearAdminData\(\);/);
 });
 

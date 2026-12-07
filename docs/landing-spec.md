@@ -8,10 +8,14 @@ Landing de marketing do **PedidoPrime**: cardápio online com pedidos pelo Whats
 
 ## Rotas
 
-- Domínio oficial da landing (único acesso público): `https://cardapio.pedidoprime.com.br`
-- Em `cardapio.pedidoprime.com.br`, `/`, `/produtos`, `/carrinho` e `/acompanhar` redirecionam para `/landing` (nunca cardápio de loja)
-- Qualquer `/landing` fora desse host redireciona (308) para `https://cardapio.pedidoprime.com.br/`
-- Cardápio Amanteigados Lívia: `https://amanteigadoslivia.pedidoprime.com.br` → `/produtos`
+- Sistema de cardápio (produtos): `https://cardapio.pedidoprime.com.br` → `/produtos`
+- Landing de marketing PedidoPrime: `/pedido-prime` em qualquer host
+  - Produção: `https://cardapio.pedidoprime.com.br/pedido-prime`
+  - Homologação: `https://amanteigados-livia-homolog.vercel.app/pedido-prime`
+- `/landing` e `/landing.html` redirecionam (307, temporário) para `/pedido-prime` **no mesmo host**
+  (até 12/2026 iam para o cardápio de produção, inclusive a partir da homologação)
+- Cardápio Amanteigados Lívia (subdomínio): `https://amanteigadoslivia.pedidoprime.com.br` → `/produtos`
+- Painel (incluir/editar produtos): `https://cardapio.pedidoprime.com.br/admin`
 - CTAs WhatsApp: `https://wa.me/5518996075887`
 
 ## Tokens (CSS variables)

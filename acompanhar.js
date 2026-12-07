@@ -277,10 +277,26 @@
     }, 20000);
   }
 
+  function currentEmpresaSlug() {
+    try {
+      const fromTheme = window.AmanteigadosStorefrontTheme?.empresaSlug;
+      if (fromTheme) return String(fromTheme);
+      const fromQuery = new URLSearchParams(window.location.search).get('empresa')
+        || new URLSearchParams(window.location.search).get('slug');
+      if (fromQuery) return String(fromQuery).toLowerCase();
+      const match = String(window.location.pathname || '').match(/^\/loja\/([a-z0-9-]+)(?:\/|$)/i);
+      return match ? match[1].toLowerCase() : '';
+    } catch {
+      return '';
+    }
+  }
+
   async function fetchPedidos({ numero, telefone }) {
     const params = new URLSearchParams();
     if (numero) params.set('numero', numero);
     if (telefone) params.set('telefone', telefone);
+    const empresa = currentEmpresaSlug();
+    if (empresa) params.set('empresa', empresa);
     const response = await fetch(`/api/pedido?${params.toString()}`, {
       headers: { Accept: 'application/json' },
       cache: 'no-store',

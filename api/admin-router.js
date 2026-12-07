@@ -11,6 +11,7 @@ import {
   handleAdminRelatorios,
   handleAdminSolicitacoes,
   handleAdminSessao,
+  handleAdminUploadBin,
   handleAdminUploadUrl,
   handleAdminUsuarios,
   handleAdminVendas,
@@ -30,6 +31,7 @@ export const ADMIN_ROUTES = {
   'alteracoes-agendadas': handleAdminAlteracoes,
   publicacoes: handleAdminPublicacoes,
   'imagens/upload-url': handleAdminUploadUrl,
+  'imagens/bin': handleAdminUploadBin,
   conteudo: handleAdminConteudo,
   solicitacoes: handleAdminSolicitacoes,
   empresa: handleAdminEmpresa,
@@ -46,11 +48,14 @@ function firstQueryValue(value) {
 export function adminPathFromRequest(request) {
   const fromQuery = firstQueryValue(request?.query?.slug)
     || firstQueryValue(request?.query?.path);
-  if (fromQuery) return fromQuery;
-
-  const url = String(request?.url || '');
-  const match = url.match(/\/api\/admin\/([^?]+)/);
-  return match ? match[1].replace(/\/+$/, '') : '';
+  const raw = fromQuery || (() => {
+    const url = String(request?.url || '');
+    const match = url.match(/\/api\/admin\/([^?]+)/);
+    return match ? match[1].replace(/\/+$/, '') : '';
+  })();
+  // /imagens/bin/:id → mesma rota de upload binário
+  if (/^imagens\/bin(?:\/|$)/.test(raw)) return 'imagens/bin';
+  return raw;
 }
 
 // Readiness PROD e cliente de release vem SEMPRE do servidor, avaliados por requisicao.

@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
+  buildProdutoAgendamento,
   computeProdutoAlteracaoDelta,
   createProduto,
   getAdminCatalog,
@@ -166,6 +167,15 @@ function createMemoryPool() {
         }
         return { rows: [] };
       }
+      case 'cancel_alteracoes_registro': {
+        for (const row of data.alteracoes) {
+          if (row.id_registro === params[0] && row.status_alteracao === 'AGENDADA' && row.id_alteracao_agendada !== params[1]) {
+            row.status_alteracao = 'CANCELADA';
+            row.data_cancelamento = nextTime();
+          }
+        }
+        return { rows: [] };
+      }
       case 'cancel_alteracao': {
         const row = data.alteracoes.find((item) => item.id_alteracao_agendada === params[0] && item.status_alteracao === 'AGENDADA');
         if (!row) return { rows: [] };
@@ -301,6 +311,78 @@ test('computeProdutoAlteracaoDelta: ativar promoção inclui preço e flag', () 
   assert.equal(delta.promocao_ativa, true);
   assert.equal(delta.preco_promocional, '15,90');
   assert.equal(delta.preco_normal, undefined);
+});
+
+test('agendamento de produto sempre guarda valor de venda, data e hora', () => {
+  const produtoAtual = {
+    id_produto: 'p1',
+    id_categoria: 'c1',
+    nome_produto: 'Bolo de cenoura',
+    descricao_produto: 'Com cobertura',
+    ativo: true,
+    destaque: false,
+    ordem_exibicao: 3,
+    url_imagem_principal: 'https://img/bolo.png',
+    preco_normal_centavos: 1990,
+    promocao_ativa: false,
+    preco_promocional_centavos: null,
+  };
+  const saved = buildProdutoAgendamento(produtoAtual, {
+    id_categoria: 'c1',
+    nome: 'Bolo de cenoura',
+    descricao: 'Com cobertura',
+    ativo: true,
+    destaque: false,
+    ordem: 3,
+    url_imagem_principal: 'https://img/bolo.png',
+    preco_normal: '19,90',
+    promocao_ativa: true,
+    preco_promocional: '15,90',
+    data_agendada: '2026-12-01',
+    hora_agendada: '18:30:00',
+  });
+  assert.equal(saved.preco_normal, '19,90');
+  assert.equal(saved.promocao_ativa, true);
+  assert.equal(saved.preco_promocional, '15,90');
+  assert.equal(saved.data_agendada, '2026-12-01');
+  assert.equal(saved.hora_agendada, '18:30');
+  assert.equal(saved.nome, undefined);
+  assert.equal(saved.descricao, undefined);
+});
+
+test('agendamento de produto guarda o slug quando ele muda', () => {
+  const produtoAtual = {
+    id_produto: 'p1',
+    id_categoria: 'c1',
+    nome_produto: 'Bolo',
+    slug_produto: 'bolo',
+    descricao_produto: '',
+    ativo: true,
+    destaque: false,
+    ordem_exibicao: 0,
+    url_imagem_principal: '',
+    preco_normal_centavos: 1990,
+    promocao_ativa: false,
+    preco_promocional_centavos: null,
+  };
+  const saved = buildProdutoAgendamento(produtoAtual, {
+    nome: 'Bolo',
+    slug: 'bolo-fatia',
+    descricao: '',
+    id_categoria: 'c1',
+    ordem: 0,
+    ativo: true,
+    destaque: false,
+    url_imagem_principal: '',
+    preco_normal: '19,90',
+    promocao_ativa: false,
+    data_agendada: '2026-12-01',
+    hora_agendada: '09:00',
+  });
+  assert.equal(saved.slug, 'bolo-fatia');
+  assert.equal(saved.preco_normal, '19,90');
+  assert.equal(saved.data_agendada, '2026-12-01');
+  assert.equal(saved.hora_agendada, '09:00');
 });
 
 test('fluxo completo: agendamento aplica somente o campo agendado e preserva edição manual intermediária de outro campo', async () => {

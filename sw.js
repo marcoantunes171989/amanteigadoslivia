@@ -1,7 +1,8 @@
 /* Service worker leve — HTML/API sempre da rede; CSS/JS com rede primeiro. */
-const SHELL = 'amanteigados-shell-v28';
+const SHELL = 'amanteigados-shell-v33';
 const ASSETS = [
-  '/storefront.css?v=28',
+  '/storefront.css?v=37',
+  '/storefront-premium.css?v=17',
   '/storefront-theme-boot.js?v=28',
   '/api/tema-css',
   '/no-zoom.js?v=18',
@@ -9,12 +10,11 @@ const ASSETS = [
   '/storefront-theme.js?v=28',
   '/order-track.js?v=18',
   '/acompanhar.js?v=18',
-  '/produtos.js?v=28',
+  '/produtos.js?v=34',
   '/carrinho.js?v=28',
-  '/catalog-core.js?v=28',
+  '/catalog-core.js?v=30',
   '/catalog-demo-data.js?v=28',
-  '/cart.js?v=18',
-  '/assets/brand/logo-topo.jpeg',
+  '/cart.js?v=31',
 ];
 
 self.addEventListener('install', (event) => {

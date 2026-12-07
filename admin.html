@@ -2,21 +2,23 @@
 <html lang="pt-BR">
 <head>
   <meta charset="UTF-8" />
+  <base href="/" />
   <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover" />
   <title>Painel Administrativo | Amanteigados Lívia</title>
   <meta name="robots" content="noindex, nofollow" />
   <meta name="description" content="Painel administrativo do catálogo Amanteigados Lívia." />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link href="https://fonts.googleapis.com/css2?family=Fraunces:wght@600;700&family=Inter:wght@400;500;600&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="admin.css?v=8" />
-  <script src="no-zoom.js?v=8" defer></script>
+  <link href="https://fonts.googleapis.com/css2?family=Nunito:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="typography.css?v=1" />
+  <link rel="stylesheet" href="admin.css?v=33" />
+  <script src="no-zoom.js?v=9" defer></script>
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Ccircle cx='50' cy='50' r='48' fill='%237A3E48'/%3E%3Ctext x='50' y='66' font-size='48' text-anchor='middle' fill='white' font-family='Georgia'%3EA%3C/text%3E%3C/svg%3E" />
 </head>
 <body>
   <div id="loginView" class="login-shell hidden">
     <form id="loginForm" class="login-card">
-      <img id="loginLogo" src="assets/logo.jpg" alt="Amanteigados Lívia" width="88" height="88" />
+      <img id="loginLogo" alt="" width="88" height="88" hidden />
       <p class="eyebrow" id="loginBrand">Amanteigados Lívia</p>
       <h1>Painel Administrativo</h1>
       <p class="muted" id="loginEmpresaHint" hidden></p>
@@ -34,10 +36,9 @@
     <div id="sidebarBackdrop" class="sidebar-backdrop hidden"></div>
     <aside class="admin-sidebar" id="adminSidebar">
       <div class="sidebar-brand">
-        <img src="assets/logo.jpg" alt="Amanteigados Lívia" width="48" height="48" />
+        <img id="sidebarLogo" alt="" width="48" height="48" hidden />
         <div>
-          <strong>Amanteigados Lívia</strong>
-          <span id="sidebarAmbiente">Ambiente não identificado</span>
+          <strong id="sidebarEmpresaNome">Painel Administrativo</strong>
         </div>
         <button type="button" class="icon-btn sidebar-close" id="sidebarClose" aria-label="Fechar menu">
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18" stroke="currentColor" stroke-width="1.8" fill="none" stroke-linecap="round"/></svg>
@@ -66,16 +67,16 @@
             </div>
           </div>
         </div>
-        <div class="nav-group" data-nav-group="conteudo">
+        <div class="nav-group hidden" data-nav-group="conteudo">
           <button type="button" class="nav-group-toggle" aria-expanded="false" aria-controls="navGroupConteudo">
             <span>Conteúdo</span>
             <svg class="nav-group-chevron" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 6l6 6-6 6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
           </button>
           <div class="nav-group-panel" id="navGroupConteudo">
             <div class="nav-group-items">
-              <button type="button" class="nav-btn" data-view="branding" data-tooltip="Branding">
+              <button type="button" class="nav-btn" data-view="branding" data-tooltip="Meu estabelecimento">
                 <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3 4 7v6c0 5 3.4 8.4 8 9 4.6-.6 8-4 8-9V7l-8-4Z" fill="currentColor"/></svg>
-                <span>Branding</span>
+                <span>Meu estabelecimento</span>
               </button>
               <button type="button" class="nav-btn" data-view="homeContent" data-tooltip="Página Inicial">
                 <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 11l8-7 8 7v9H4v-9Z" fill="currentColor"/></svg>
@@ -107,14 +108,14 @@
                 <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 18a2 2 0 1 0 0 4 2 2 0 0 0 0-4Zm10 0a2 2 0 1 0 0 4 2 2 0 0 0 0-4ZM3 3h3l2.4 10.4A2 2 0 0 0 10.3 15H18a2 2 0 0 0 1.9-1.4L22 7H7" fill="currentColor"/></svg>
                 <span>Vendas</span>
               </button>
-              <button type="button" class="nav-btn" data-view="requests" data-tooltip="Solicitações">
+              <button type="button" class="nav-btn hidden" data-view="requests" data-tooltip="Solicitações" data-requires-super="true">
                 <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 4h14v4H5V4Zm0 6h14v10H5V10Z" fill="currentColor"/></svg>
                 <span>Solicitações</span>
               </button>
             </div>
           </div>
         </div>
-        <div class="nav-group" data-nav-group="analise">
+        <div class="nav-group hidden" data-nav-group="analise">
           <button type="button" class="nav-group-toggle" aria-expanded="false" aria-controls="navGroupAnalise">
             <span>Análise</span>
             <svg class="nav-group-chevron" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 6l6 6-6 6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
@@ -207,7 +208,9 @@
   <dialog id="confirmDialog" class="admin-dialog">
     <form id="confirmForm" method="dialog"></form>
   </dialog>
+  <dialog id="historyDialog" class="admin-dialog is-product"></dialog>
 
-  <script type="module" src="admin.js"></script>
+  <script src="storefront-layouts.js?v=1"></script>
+  <script type="module" src="admin.js?v=29"></script>
 </body>
 </html>

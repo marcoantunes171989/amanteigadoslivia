@@ -183,7 +183,7 @@ export async function getPublicSiteContent(queryable) {
   return {
     configuracao,
     branding: {
-      logo_topo_url: configuracao.logo_topo_url || 'assets/logo.jpg',
+      logo_topo_url: configuracao.logo_topo_url || '',
       logo_rodape_url: configuracao.logo_rodape_url || 'assets/footer-brand.png',
     },
     secoes: (row.conteudos || []).map((item) => mapContent(item, row.imagens || [], { publicView: true })),
@@ -199,6 +199,7 @@ export async function getAdminSiteContent(queryable) {
       SELECT id_configuracao_site, chave_configuracao, valor_texto, valor_json, ativo,
              data_criacao, data_atualizacao
       FROM app.tab_configuracao_site
+      WHERE chave_configuracao NOT LIKE 'midia:%'
       ORDER BY chave_configuracao ASC
     `),
     queryable.query(`

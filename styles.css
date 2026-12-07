@@ -47,8 +47,8 @@
   --whatsapp: #19B75B; /* cor de marca do WhatsApp — preservada intencionalmente */
 
   /* ---- Tipografia ---- */
-  --serif: "Fraunces", Georgia, serif;
-  --sans:  "Inter", system-ui, -apple-system, sans-serif;
+  --serif: var(--font-sans, "Nunito", system-ui, sans-serif);
+  --sans:  var(--font-sans, "Nunito", system-ui, sans-serif);
   /* --script (Dancing Script) removida na Fase 2: órfã desde que o rodapé
      passou a usar assets/footer-brand.png (Fase 1.1). Fraunces + Inter são
      as únicas fontes externas do Design System. */

@@ -14,11 +14,9 @@
       cor_fundo: '#fff8f1',
       cor_texto: '#2d2020',
       cor_destaque: '#d8a44d',
-      logo_topo_url: 'assets/brand/logo-topo.jpeg',
-      logo_favicon_url: 'assets/brand/logo-topo.jpeg',
+      logo_topo_url: '',
+      logo_favicon_url: '',
       whatsapp_telefone: '5518981465499',
-      fonte_titulo: 'Nunito',
-      fonte_corpo: 'Nunito',
     },
   });
 
@@ -69,34 +67,9 @@
     }
   }
 
-  function googleFontsHref(titulo, corpo) {
-    const families = [...new Set([titulo, corpo].filter(Boolean).map((name) => String(name).trim()))];
-    if (!families.length) return '';
-    const query = families.map((name) => `family=${encodeURIComponent(name)}:wght@500;600;700;800`).join('&');
-    return `https://fonts.googleapis.com/css2?${query}&display=swap`;
-  }
-
-  function applyFonts(tema) {
-    const titulo = tema.fonte_titulo || 'Nunito';
-    const corpo = tema.fonte_corpo || 'Nunito';
-    const root = document.documentElement;
-    root.style.setProperty('--sans', `"${corpo}", system-ui, -apple-system, "Segoe UI", sans-serif`);
-    root.style.setProperty('--font-title', `"${titulo}", system-ui, -apple-system, "Segoe UI", sans-serif`);
-    let link = document.getElementById('empresa-fonts');
-    const href = googleFontsHref(titulo, corpo);
-    if (!href) return;
-    if (!link) {
-      link = document.createElement('link');
-      link.id = 'empresa-fonts';
-      link.rel = 'stylesheet';
-      document.head.appendChild(link);
-    }
-    link.href = href;
-  }
-
-  function absoluteAsset(url, allowFallback = true) {
+  function absoluteAsset(url) {
     const value = String(url || '').trim();
-    if (!value) return allowFallback ? `/${FALLBACK.tema.logo_topo_url}` : '';
+    if (!value) return '';
     if (/^https?:\/\//i.test(value) || value.startsWith('/')) return value;
     return `/${value.replace(/^\.\//, '')}`;
   }
@@ -120,11 +93,10 @@
     if (tema.cor_fundo) root.style.setProperty('--creme', tema.cor_fundo);
     if (tema.cor_texto) root.style.setProperty('--texto', tema.cor_texto);
     if (tema.cor_destaque) root.style.setProperty('--dourado', tema.cor_destaque);
-    applyFonts(tema);
 
     const nome = tema.nome_exibicao || empresa.nome_fantasia || (useFallback ? FALLBACK.tema.nome_exibicao : 'Cardápio');
-    const logo = absoluteAsset(tema.logo_topo_url, useFallback);
-    const favicon = absoluteAsset(tema.logo_favicon_url || tema.logo_topo_url, useFallback);
+    const logo = absoluteAsset(tema.logo_topo_url);
+    const favicon = absoluteAsset(tema.logo_favicon_url || tema.logo_topo_url);
 
     if (tema.cor_primaria) {
       document.querySelectorAll('meta[name="theme-color"]').forEach((meta) => {
@@ -138,16 +110,40 @@
       });
     }
 
-    if (logo) {
-      document.querySelectorAll('.app-header__logo img, .sheet-panel__brand img').forEach((img) => {
-        img.src = logo;
-        img.alt = nome;
-      });
-    }
+    // Logo vem só do cadastro da empresa (admin). Sem logo (ou se falhar), aparecem as iniciais do nome.
+    const initials = (() => {
+      const words = String(nome || '').trim().split(/\s+/).filter(Boolean);
+      return ((words[0]?.[0] || '') + (words.length > 1 ? words[words.length - 1][0] : '')).toUpperCase();
+    })();
+    document.querySelectorAll('.brand-mark').forEach((mark) => {
+      const img = mark.querySelector('img');
+      const fallback = mark.querySelector('.brand-mark__fallback');
+      if (fallback) fallback.textContent = initials;
+      if (!img) return;
+      img.alt = '';
+      if (!img.dataset.logoBound) {
+        img.dataset.logoBound = '1';
+        img.addEventListener('error', () => { img.hidden = true; });
+        img.addEventListener('load', () => { img.hidden = false; });
+      }
+      if (logo) {
+        if (img.getAttribute('src') !== logo) img.src = logo;
+      } else {
+        img.removeAttribute('src');
+        img.hidden = true;
+      }
+    });
+    document.querySelectorAll('.sheet-panel__brand img').forEach((img) => {
+      img.alt = nome;
+      if (logo) { img.src = logo; img.hidden = false; } else { img.hidden = true; }
+    });
+    document.querySelectorAll('.app-header__name').forEach((el) => {
+      el.textContent = nome;
+    });
 
-    const page = document.body?.classList?.contains('pedido-page')
-      ? 'Acompanhar Pedido'
-      : (document.getElementById('pedidoTitle') ? 'Meu Pedido' : 'Cardápio');
+    const page = document.getElementById('pedidoTitle')
+      ? 'Meu Pedido'
+      : (document.body?.classList?.contains('pedido-page') ? 'Acompanhar Pedido' : 'Cardápio');
     document.title = `${nome} | ${page}`;
     document.querySelectorAll('.sheet-panel__brand strong').forEach((el) => {
       el.textContent = nome;

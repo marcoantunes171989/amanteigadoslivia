@@ -8,19 +8,35 @@
   <meta name="theme-color" content="#800020" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-title" content="Amanteigados Lívia" />
+  <script>
+    /* Começa a buscar o cardápio já aqui, em paralelo com CSS e scripts (catalog-core.js reaproveita a resposta). */
+    (function () {
+      try {
+        var q = new URLSearchParams(location.search);
+        var m = location.pathname.match(/^\/loja\/([a-z0-9-]+)(?:\/|$)/i);
+        var slug = q.get('empresa') || q.get('slug') || (m ? m[1] : '');
+        var url = slug ? '/api/catalogo?empresa=' + encodeURIComponent(slug) : '/api/catalogo';
+        var promise = fetch(url, { method: 'GET', headers: { Accept: 'application/json' }, cache: 'no-store' });
+        promise.catch(function () {});
+        window.__catalogoPrefetch = { url: url, promise: promise };
+      } catch (e) { /* sem busca antecipada: catalog-core.js busca normalmente */ }
+    })();
+  </script>
   <link rel="manifest" href="/manifest.webmanifest" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link href="https://fonts.googleapis.com/css2?family=Nunito:wght@500;600;700;800&display=swap" rel="stylesheet" />
+  <link href="https://fonts.googleapis.com/css2?family=Nunito:wght@400;500;600;700;800&family=Playfair+Display:wght@500;600;700&display=swap" rel="stylesheet" />
   <script src="/storefront-theme-boot.js?v=28"></script>
-  <link rel="stylesheet" href="/storefront.css?v=28" />
+  <link rel="stylesheet" href="/typography.css?v=1" />
+  <link rel="stylesheet" href="/storefront.css?v=37" />
+  <link rel="stylesheet" href="/storefront-layouts.css?v=3" />
+  <link rel="stylesheet" href="/storefront-premium.css?v=17" />
   <link rel="stylesheet" href="/api/tema-css" />
-  <script src="/no-zoom.js?v=28"></script>
-  <script src="/storefront-config.js?v=28"></script>
-  <script src="/storefront-theme.js?v=28"></script>
-  <script src="/order-track.js?v=28"></script>
-  <link rel="icon" href="/assets/brand/logo-topo.jpeg" type="image/jpeg" />
-  <link rel="apple-touch-icon" href="/assets/brand/logo-topo.jpeg" />
+  <script src="/no-zoom.js?v=30"></script>
+  <script src="/storefront-config.js?v=29"></script>
+  <script src="/storefront-theme.js?v=31"></script>
+  <script src="/order-track.js?v=29"></script>
+  <link rel="icon" href="data:," />
 </head>
 <body class="app-storefront">
   <svg width="0" height="0" style="position:absolute" aria-hidden="true">
@@ -31,8 +47,10 @@
       <symbol id="i-arrow" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14"/><path d="m13 6 6 6-6 6"/></symbol>
       <symbol id="i-whatsapp" viewBox="0 0 24 24" fill="currentColor"><path d="M20.5 11.5a8.5 8.5 0 0 1-12.7 7.4L3.5 20l1.2-4.1A8.5 8.5 0 1 1 20.5 11.5Zm-8.4 6.3h.1a6.3 6.3 0 1 0-5.4-3l.3.6-.4 1.5 1.5-.4.6.3a6.3 6.3 0 0 0 3.3 1Z"/></symbol>
       <symbol id="i-info" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="12" cy="12" r="9"/><path d="M12 10v6"/><circle cx="12" cy="7" r="1" fill="currentColor" stroke="none"/></symbol>
+      <symbol id="i-back" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 6 9 12l6 6"/></symbol>
       <symbol id="i-close" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 6l12 12M18 6 6 18"/></symbol>
       <symbol id="i-track" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v3"/><path d="M12 18v3"/><circle cx="12" cy="12" r="7"/><path d="M12 8v4l2.5 1.5"/></symbol>
+      <symbol id="i-admin" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3.5" y="3.5" width="7" height="9" rx="1.6"/><rect x="13.5" y="3.5" width="7" height="5" rx="1.6"/><rect x="13.5" y="11.5" width="7" height="9" rx="1.6"/><rect x="3.5" y="15.5" width="7" height="5" rx="1.6"/></symbol>
     </defs>
   </svg>
 
@@ -42,23 +60,35 @@
         <svg class="app-ico" aria-hidden="true"><use href="#i-menu"/></svg>
       </button>
       <a href="/produtos" class="app-header__logo" aria-label="Amanteigados Lívia">
-        <img src="/assets/brand/logo-topo.jpeg" alt="Amanteigados Lívia" width="56" height="56" decoding="async" fetchpriority="high" />
+        <span class="brand-mark" aria-hidden="true"><img alt="" width="44" height="44" decoding="async" hidden /><span class="brand-mark__fallback"></span></span>
+        <span class="app-header__name"></span>
       </a>
       <div class="app-header__actions">
         <a href="/acompanhar" class="app-header__btn order-track-btn" data-order-track aria-label="Acompanhar pedido">
+          <svg class="app-ico order-track-btn__ico" aria-hidden="true"><use href="#i-track"/></svg>
           <span class="order-track-btn__label">Acompanhar<br />pedido</span>
           <span class="app-header__badge order-track-badge" data-order-track-badge hidden>1</span>
-        </a>
-        <a href="/carrinho" class="app-header__btn app-header__cart cart-shortcut" aria-label="Carrinho, 0 itens">
-          <svg class="app-ico" aria-hidden="true"><use href="#i-cart"/></svg>
-          <span class="app-header__badge js-cart-count" hidden>0</span>
         </a>
       </div>
     </header>
 
-    <div class="cat-rail" id="categoryRail" role="toolbar" aria-label="Categorias"></div>
-
     <main class="app-main" id="catalogMain">
+      <div class="store-meta" id="storeMeta" hidden>
+        <details class="store-hours" id="storeHours" hidden>
+          <summary><i class="store-hours__dot" aria-hidden="true"></i><span id="storeStatusLabel"></span><svg class="store-hours__chev" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg></summary>
+          <ul class="store-hours__list" id="storeHoursList"></ul>
+        </details>
+        <span class="store-meta__item" id="storeMin" hidden></span>
+        <span class="store-meta__item store-meta__item--wide" id="storePrazo" hidden></span>
+      </div>
+      <div class="search-bar" role="search">
+        <input type="search" id="catalogSearch" class="search-bar__input" placeholder="Buscar no cardápio" aria-label="Buscar no cardápio pelo nome do produto" autocomplete="off" enterkeyhint="search" />
+      </div>
+      <div class="cat-rail" id="categoryRail" role="toolbar" aria-label="Categorias"></div>
+      <section class="promo-banner" id="promoBanner" hidden aria-label="Ofertas">
+        <small id="promoBannerEyebrow"></small>
+        <strong id="promoBannerText"></strong>
+      </section>
       <div class="catalog-state" id="catalogLoading">
         <h2>Carregando cardápio…</h2>
         <p>Só um instante.</p>
@@ -70,16 +100,16 @@
       <div id="catalogSections" hidden></div>
     </main>
 
-    <div class="order-bar" id="orderBar" hidden>
+    <div class="order-bar order-bar--empty" id="orderBar" aria-live="polite">
       <div class="order-bar__meta">
         <span class="order-bar__count">
           <svg class="app-ico" width="16" height="16" aria-hidden="true"><use href="#i-cart"/></svg>
-          <span id="orderBarCount">0 itens</span>
+          <span id="orderBarCount">Sacola vazia</span>
         </span>
         <span class="order-bar__total">Total: <span id="orderBarTotal">R$ 0,00</span></span>
       </div>
-      <a class="order-bar__cta" href="/carrinho" id="orderBarCta">
-        Finalizar
+      <a class="order-bar__cta" href="/carrinho" id="orderBarCta" aria-disabled="true">
+        Ver sacola
         <svg width="16" height="16" aria-hidden="true"><use href="#i-arrow"/></svg>
       </a>
     </div>
@@ -89,7 +119,7 @@
   <aside class="sheet-panel sheet-panel--drawer" id="menuSheet" hidden role="dialog" aria-modal="true" aria-label="Menu">
     <div class="sheet-panel__head">
       <div class="sheet-panel__brand">
-        <img src="/assets/brand/logo-topo.jpeg" alt="" width="40" height="40" />
+        <span class="brand-mark sheet-panel__mark" aria-hidden="true"><img alt="" width="36" height="36" decoding="async" hidden /><span class="brand-mark__fallback"></span></span>
         <strong>Amanteigados Lívia</strong>
       </div>
       <button type="button" class="sheet-panel__close" id="menuClose" aria-label="Fechar menu">
@@ -97,7 +127,7 @@
       </button>
     </div>
     <nav class="sheet-panel__nav" aria-label="Principal">
-      <a href="/produtos" class="sheet-panel__link is-active">
+      <a href="/produtos" class="sheet-panel__link is-active" aria-current="page">
         <svg class="app-ico" aria-hidden="true"><use href="#i-cookie"/></svg>
         Cardápio
       </a>
@@ -115,23 +145,29 @@
         <svg class="app-ico" aria-hidden="true"><use href="#i-whatsapp"/></svg>
         WhatsApp
       </a>
-      <a href="https://cardapio.pedidoprime.com.br" class="sheet-panel__link">
+      <a href="#sobre" class="sheet-panel__link" data-store-about>
         <svg class="app-ico" aria-hidden="true"><use href="#i-info"/></svg>
         Sobre a loja
       </a>
     </nav>
-    <div class="sheet-panel__foot">
-      <a href="/admin" class="sheet-panel__link sheet-panel__link--muted">Painel administrativo</a>
+    <div class="sheet-panel__foot" id="menuAdminFoot" hidden>
+      <a href="/admin" class="sheet-panel__link">
+        <svg class="app-ico" aria-hidden="true"><use href="#i-admin"/></svg>
+        Painel administrativo
+      </a>
     </div>
   </aside>
 
   <p id="liveRegion" class="sr-only" aria-live="polite" aria-atomic="true"></p>
 
-  <script src="/catalog-demo-data.js?v=28"></script>
-  <script src="/catalog-core.js?v=28"></script>
-  <script src="/cart.js?v=28"></script>
-  <script src="/produtos.js?v=28"></script>
-  <script type="module" src="/catalog-sync.js?v=28"></script>
+  <script src="/store-hours.js?v=1"></script>
+  <script src="/store-about.js?v=4"></script>
+  <script src="/storefront-layouts.js?v=3"></script>
+  <script src="/catalog-demo-data.js?v=29"></script>
+  <script src="/catalog-core.js?v=30"></script>
+  <script src="/cart.js?v=31"></script>
+  <script src="/produtos.js?v=44"></script>
+  <script type="module" src="/catalog-sync.js?v=29"></script>
   <script>
     if ('serviceWorker' in navigator) {
       window.addEventListener('load', () => {

@@ -1,3 +1,4 @@
+import { loadDetalhesMap } from './produto-detalhes.js';
 import { getCatalogRevision } from './catalog-revision.js';
 
 function centsToAmount(centavos) {
@@ -47,6 +48,7 @@ export function mapCatalogRows({
   products = [],
   images = [],
   prices = [],
+  detalhes = new Map(),
   now = new Date(),
 } = {}) {
   const imagesByProduct = new Map();
@@ -80,6 +82,11 @@ export function mapCatalogRows({
     const regular = pickCurrentPrice(productPrices, false, now);
     const promotional = pickCurrentPrice(productPrices, true, now);
     const description = product.descricao_produto || null;
+    const productImages = (imagesByProduct.get(productId) || []).slice().sort((a, b) => {
+      if (a.principal === true && b.principal !== true) return -1;
+      if (b.principal === true && a.principal !== true) return 1;
+      return (a.ordem_exibicao ?? 0) - (b.ordem_exibicao ?? 0);
+    });
 
     return {
       id: productId,
@@ -91,6 +98,8 @@ export function mapCatalogRows({
       price: centsToAmount(regular?.valor_centavos),
       promotionalPrice: centsToAmount(promotional?.valor_centavos),
       image: image?.url_imagem || null,
+      images: productImages.map((row) => row.url_imagem).filter(Boolean),
+      details: detalhes.get(productId) || null,
       featured: product.destaque === true,
       active: product.ativo === true,
       order: product.ordem_exibicao ?? 0,
@@ -175,11 +184,14 @@ export async function getCatalogPayload(queryable, { idEmpresa = null } = {}) {
     }
   }
 
+  const detalhes = await loadDetalhesMap(queryable);
+
   const payload = mapCatalogRows({
     categories,
     products,
     images,
     prices,
+    detalhes,
     now: new Date(),
   });
 

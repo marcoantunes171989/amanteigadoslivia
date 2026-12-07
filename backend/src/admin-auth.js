@@ -123,6 +123,15 @@ export function readSessionToken(request) {
   return readCookie(request, COOKIE_NAME);
 }
 
+function requestHostname(request) {
+  const raw = request?.headers?.host;
+  const host = Array.isArray(raw) ? raw[0] : raw;
+  return String(host || '')
+    .trim()
+    .toLowerCase()
+    .replace(/:\d+$/, '');
+}
+
 export function isSecureRequest(request) {
   const forwarded = String(request?.headers?.['x-forwarded-proto'] || '')
     .split(',')[0]
@@ -130,6 +139,13 @@ export function isSecureRequest(request) {
     .toLowerCase();
   if (forwarded === 'https') {
     return true;
+  }
+  if (forwarded === 'http') {
+    return false;
+  }
+  const host = requestHostname(request);
+  if (host === 'localhost' || host === '127.0.0.1' || host === '::1' || host === '[::1]') {
+    return false;
   }
   return Boolean(process.env.VERCEL);
 }

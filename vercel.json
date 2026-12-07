@@ -1,6 +1,7 @@
 {
   "$schema": "https://openapi.vercel.sh/vercel.json",
   "framework": null,
+  "regions": ["gru1"],
   "buildCommand": "npm run build",
   "installCommand": "npm install",
   "outputDirectory": ".",
@@ -9,22 +10,28 @@
   "redirects": [
     {
       "source": "/landing",
-      "missing": [{ "type": "host", "value": "cardapio.pedidoprime.com.br" }],
-      "destination": "https://cardapio.pedidoprime.com.br/",
-      "permanent": true
+      "destination": "/pedido-prime",
+      "permanent": false
     },
     {
       "source": "/landing.html",
-      "missing": [{ "type": "host", "value": "cardapio.pedidoprime.com.br" }],
-      "destination": "https://cardapio.pedidoprime.com.br/",
-      "permanent": true
+      "destination": "/pedido-prime",
+      "permanent": false
     }
   ],
   "rewrites": [
     {
       "source": "/",
       "has": [{ "type": "host", "value": "cardapio.pedidoprime.com.br" }],
-      "destination": "/landing"
+      "destination": "/produtos"
+    },
+    {
+      "source": "/pedido-prime",
+      "destination": "/pedido-prime.html"
+    },
+    {
+      "source": "/pedido-prime/",
+      "destination": "/pedido-prime.html"
     },
     {
       "source": "/",
@@ -44,6 +51,14 @@
     {
       "source": "/api/admin/:path*",
       "destination": "/api/admin-router?slug=:path*"
+    },
+    {
+      "source": "/api/midia/:id",
+      "destination": "/api/midia?id=:id"
+    },
+    {
+      "source": "/api/midia/:id/",
+      "destination": "/api/midia?id=:id"
     },
     {
       "source": "/api/interno/:job",

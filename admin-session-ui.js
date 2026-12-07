@@ -41,32 +41,85 @@ export function decideCatalogLoadAction(status) {
   return decideSessionErrorAction(status);
 }
 
-export function canAccessUsuarios(session) {
-  const perfil = String(session?.perfil || session?.perfil_usuario || '').trim().toUpperCase();
-  return perfil === 'SUPER_ADMIN';
+export function sessionPerfil(session) {
+  return String(session?.perfil || session?.perfil_usuario || '').trim().toUpperCase();
 }
 
-// Grupo Gestão (Publicações, Auditoria, Usuários): só SUPER_ADMIN confirmado pela sessão real.
+export function isSuperAdminSession(session) {
+  return sessionPerfil(session) === 'SUPER_ADMIN';
+}
+
+/** Gerente (GESTOR), Administrador (ADMIN) e Super Admin. */
+export function isStaffSession(session) {
+  return ['SUPER_ADMIN', 'ADMIN', 'GESTOR'].includes(sessionPerfil(session));
+}
+
+export function canAccessUsuarios(session) {
+  return isSuperAdminSession(session);
+}
+
+// Grupo Gestão (Publicações, Auditoria, Usuários, Empresas): só SUPER_ADMIN.
 // Sessão ausente, carregando, sem perfil ou perfil desconhecido resultam em acesso negado (fail closed).
 export const GESTAO_VIEWS = Object.freeze(['publications', 'audit', 'users', 'empresas']);
 
+/** Grupos do menu lateral liberados só para SUPER_ADMIN. */
+export const SUPER_ONLY_NAV_GROUPS = Object.freeze(['conteudo', 'analise', 'gestao']);
+
+/**
+ * Views liberadas só para SUPER_ADMIN.
+ * Gerente/Administrador: Dashboard + Catálogo + Operação/Vendas.
+ */
+export const SUPER_ONLY_VIEWS = Object.freeze([
+  ...GESTAO_VIEWS,
+  'requests',
+  'reports',
+  'branding',
+  'homeContent',
+  'encomendasContent',
+  'festasContent',
+  'personalizadosContent',
+]);
+
+export const STAFF_VIEWS = Object.freeze([
+  'overview',
+  'categories',
+  'products',
+  'sales',
+]);
+
 export function canAccessGestao(session) {
-  const perfil = String(session?.perfil || session?.perfil_usuario || '').trim().toUpperCase();
-  return perfil === 'SUPER_ADMIN';
+  return isSuperAdminSession(session);
+}
+
+export function canAccessNavGroup(group, session) {
+  const name = String(group || '').trim().toLowerCase();
+  if (!name) return false;
+  if (!isStaffSession(session)) return false;
+  if (SUPER_ONLY_NAV_GROUPS.includes(name)) return isSuperAdminSession(session);
+  // catalogo + operacao
+  return true;
+}
+
+export function canAccessView(view, session) {
+  const name = String(view || '').trim();
+  if (!name) return false;
+  if (!isStaffSession(session)) return false;
+  if (SUPER_ONLY_VIEWS.includes(name)) return isSuperAdminSession(session);
+  if (STAFF_VIEWS.includes(name)) return true;
+  // Views desconhecidas: fail closed.
+  return false;
 }
 
 // Mantém a view pedida só se a sessão tiver acesso; caso contrário cai no Dashboard.
 export function resolveAllowedView(view, session) {
-  if (GESTAO_VIEWS.includes(view) && !canAccessGestao(session)) return 'overview';
-  return view;
+  return canAccessView(view, session) ? view : 'overview';
 }
 
-// Sub-abas de Relatórios restritas ao grupo Gestão. Auditoria é só SUPER_ADMIN (mesmo gate de canAccessGestao).
-export const REPORT_GESTAO_TABS = Object.freeze(['auditoria']);
+// Sub-abas de Relatórios: Análise inteira é SUPER_ADMIN; auditoria também.
+export const REPORT_GESTAO_TABS = Object.freeze(['auditoria', 'visao', 'vendas', 'produtos', 'catalogo']);
 
 export function canAccessReportTab(tab, session) {
-  if (REPORT_GESTAO_TABS.includes(tab)) return canAccessGestao(session);
-  return true;
+  return isSuperAdminSession(session);
 }
 
 // Sub-aba pedida (ex.: estado persistido) só é mantida se a sessão tiver acesso; senão cai em Resumo.
@@ -279,4 +332,63 @@ export function releaseCheckTone(status) {
   if (value === 'PASS') return 'pass';
   if (value === 'WARN') return 'warn';
   return 'block';
+}
+
+/** Assinatura estável da lista de vendas (detecta pedido novo/status sem recarregar a tela). */
+export function vendasLiveSignature(vendas) {
+  return (Array.isArray(vendas) ? vendas : [])
+    .map((item) => `${item?.id_venda || ''}:${item?.status_venda || ''}:${item?.valor_total_centavos ?? ''}:${item?.numero_pedido ?? ''}`)
+    .join('|');
+}
+
+export function solicitacoesLiveSignature(items) {
+  return (Array.isArray(items) ? items : [])
+    .map((item) => `${item?.id_solicitacao_encomenda || item?.id || ''}:${item?.status_solicitacao || ''}`)
+    .join('|');
+}
+
+/** Views operacionais que devem atualizar sozinhas com a tela aberta. */
+export const LIVE_OPS_VIEWS = Object.freeze(['sales', 'requests']);
+export const LIVE_OPS_POLL_MS = 8000;
+
+export function shouldRunLiveOpsPoll({ view, documentHidden }) {
+  if (documentHidden) return false;
+  return LIVE_OPS_VIEWS.includes(view);
+}
+
+// Cadastro de produto com embalagens. Só vale depois de um login feito com esta versão:
+// sessão já aberta (sem esta chave) continua no formulário anterior até sair e entrar de novo.
+export const PRODUCT_FORM_LAYOUT_KEY = 'admin_product_form_layout';
+export const PRODUCT_FORM_LAYOUT_ID = 'embalagens-v1';
+
+export function productFormUsesEmbalagens(storage) {
+  try {
+    return storage?.getItem(PRODUCT_FORM_LAYOUT_KEY) === PRODUCT_FORM_LAYOUT_ID;
+  } catch {
+    return false;
+  }
+}
+
+export function rememberProductFormLayout(storage) {
+  try {
+    storage?.setItem(PRODUCT_FORM_LAYOUT_KEY, PRODUCT_FORM_LAYOUT_ID);
+  } catch {
+    // storage indisponível: o próximo login tenta de novo
+  }
+}
+
+export function clearProductFormLayout(storage) {
+  try {
+    storage?.removeItem(PRODUCT_FORM_LAYOUT_KEY);
+  } catch {
+    // storage indisponível
+  }
+}
+
+/** Diff de vendas: quantos pedidos novos (ids que não estavam antes). */
+export function newVendaIds(previous, next) {
+  const before = new Set((Array.isArray(previous) ? previous : []).map((item) => String(item?.id_venda || '')));
+  return (Array.isArray(next) ? next : [])
+    .map((item) => String(item?.id_venda || ''))
+    .filter((id) => id && !before.has(id));
 }

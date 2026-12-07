@@ -418,6 +418,74 @@ test('GET /api/admin/sessao returns 401 without a cookie', async () => {
   assert.equal(response.body.error, 'unauthorized');
 });
 
+test('GET /api/admin/sessao em host de loja devolve o estabelecimento da URL (não o cookie antigo)', async () => {
+  process.env.ADMIN_SESSION_SECRET = SECRET;
+  const { resetEmpresaSchemaCacheForTests, EMPRESA_PADRAO_ID } = await import('./empresa.js');
+  resetEmpresaSchemaCacheForTests();
+  const norte = {
+    id_empresa: 'b2000000-0000-4000-8000-000000000002',
+    slug: 'padaria-norte',
+    nome_fantasia: 'Padaria Norte',
+    dominio: 'padaria-norte.pedidoprime.com.br',
+    ativo: true,
+    nome_exibicao: 'Padaria Norte',
+    cor_primaria: '#1d4ed8',
+  };
+  const livia = {
+    id_empresa: EMPRESA_PADRAO_ID,
+    slug: 'amanteigados-livia',
+    nome_fantasia: 'Amanteigados Lívia',
+    dominio: 'amanteigadoslivia.pedidoprime.com.br',
+    ativo: true,
+    nome_exibicao: 'Amanteigados Lívia',
+  };
+  const pool = {
+    async query(sql, params = []) {
+      const text = String(sql);
+      if (text.includes('information_schema') || text.includes('to_regclass') || text.includes('?column?')) {
+        return { rows: [{ '?column?': 1, exists: true }] };
+      }
+      if (text.includes('get_empresa_by_dominio') || text.includes('lower(e.dominio)')) {
+        const key = String(params[0] || '').toLowerCase();
+        if (key === 'padaria-norte.pedidoprime.com.br') return { rows: [norte] };
+        return { rows: [] };
+      }
+      if (text.includes('get_empresa_tema_by_id') || text.includes('e.id_empresa = $1')) {
+        const id = String(params[0] || '');
+        if (id === norte.id_empresa) return { rows: [norte] };
+        if (id === EMPRESA_PADRAO_ID) return { rows: [livia] };
+        return { rows: [] };
+      }
+      if (text.includes('e.slug = $1') || text.includes('WHERE e.slug')) {
+        if (String(params[0]) === 'padaria-norte') return { rows: [norte] };
+        return { rows: [livia] };
+      }
+      return { rows: [] };
+    },
+  };
+  const response = mockResponse();
+  await handleAdminSessao({
+    method: 'GET',
+    headers: {
+      host: 'padaria-norte.pedidoprime.com.br',
+      cookie: `${COOKIE_NAME}=${signSession(SECRET, {
+        id_usuario_admin: 'u-root',
+        email: 'super@example.com',
+        perfil: 'SUPER_ADMIN',
+        protegido: true,
+        id_empresa: EMPRESA_PADRAO_ID,
+      })}`,
+    },
+  }, response, { getPool: () => pool });
+  assert.equal(response.statusCode, 200);
+  assert.equal(response.body.empresa?.slug, 'padaria-norte');
+  assert.equal(response.body.empresa?.nome_fantasia, 'Padaria Norte');
+  assert.equal(response.body.tema?.nome_exibicao, 'Padaria Norte');
+  assert.equal(response.body.usuario.id_empresa, norte.id_empresa);
+  assert.match(String(response.headers['set-cookie'] || ''), new RegExp(`^${COOKIE_NAME}=`));
+  resetEmpresaSchemaCacheForTests();
+});
+
 test('GET /api/admin/sessao entrega ambiente resolvido por APP_AMBIENTE ao frontend', async () => {
   process.env.ADMIN_SESSION_SECRET = SECRET;
   const anterior = process.env.APP_AMBIENTE;

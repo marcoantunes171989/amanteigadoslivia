@@ -22,17 +22,20 @@ export const VIEW_RESOURCES = Object.freeze({
 
 // Janela em que um recurso já carregado é considerado atual (sem nova request ao reentrar na view).
 // 0 = sempre revalida em background ao entrar (mostra o cache antes). Catálogo e conteúdo são compartilhados entre telas, por isso têm janela.
+// Dashboard e relatórios são as consultas mais pesadas: ir e voltar rápido entre telas não as refaz a cada clique.
+// Vendas e solicitações continuam sempre revalidando (pedidos novos chegam a qualquer momento).
+// Qualquer escrita (invalidateAll) vence todas as janelas na hora.
 export const VIEW_CACHE_TTL_MS = Object.freeze({
   catalog: 30000,
   content: 30000,
   empresa: 30000,
-  dashboard: 0,
+  dashboard: 20000,
   sales: 0,
   requests: 0,
-  reports: 0,
-  publications: 0,
-  audit: 0,
-  users: 0,
+  reports: 20000,
+  publications: 15000,
+  audit: 15000,
+  users: 30000,
 });
 
 export function createViewCache({ now = () => Date.now(), ttl = VIEW_CACHE_TTL_MS } = {}) {

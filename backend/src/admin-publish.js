@@ -34,6 +34,30 @@ export function currentHomologSha() {
   return envFlag('VERCEL_GIT_COMMIT_SHA') || envFlag('GIT_SHA') || null;
 }
 
+function envText(name, max) {
+  const value = envFlag(name).slice(0, max);
+  return value || null;
+}
+
+// Identificação do deployment de homologação em execução (variáveis de sistema da Vercel).
+// origem: 'git' = publicado pela integração Git (tem SHA e pode ser promovido);
+//         'cli' = publicado pela CLI (`vercel deploy`), sem SHA: a produção é montada a partir do Git,
+//                 então essa versão NÃO pode ser promovida como está;
+//         'local' = fora da Vercel.
+export function homologDeploymentInfo() {
+  const sha = currentHomologSha();
+  let origem = 'local';
+  if (sha) origem = 'git';
+  else if (envPresent('VERCEL') || envPresent('VERCEL_ENV')) origem = 'cli';
+  return {
+    git_sha: sha,
+    origem,
+    git_ref: envText('VERCEL_GIT_COMMIT_REF', 100),
+    commit_mensagem: envText('VERCEL_GIT_COMMIT_MESSAGE', 140),
+    deployment_url: envText('VERCEL_URL', 200),
+  };
+}
+
 export function releaseConfigPresence() {
   return {
     promocao_habilitada: isProdPromotionEnabled(),
@@ -190,23 +214,53 @@ export function productionReadiness(options = {}) {
   const habilitada = presence.promocao_habilitada;
   const releaseConfigurada = isReleaseConfigured(presence);
   const pronta = habilitada && releaseConfigurada && evaluation.status === 'VALIDADA';
+  // Texto do status diz o MOTIVO real (antes dizia "não habilitada" mesmo com a promoção ligada).
+  let status = 'Pronta para promoção';
+  let mensagem = 'A versão homologada pode ser publicada em produção.';
+  if (!habilitada) {
+    status = 'Promoção desabilitada';
+    mensagem = 'A promoção para produção está desligada no servidor (PROMOCAO_PROD_HABILITADA).';
+  } else if (!releaseConfigurada) {
+    status = 'Release não configurado';
+    mensagem = 'Faltam credenciais ou dados do projeto de produção na Vercel.';
+  } else if (!pronta) {
+    status = 'Promoção bloqueada';
+    mensagem = evaluation.bloqueios[0] || 'Há verificações pendentes antes de publicar.';
+  }
   return {
-    status: habilitada && pronta ? 'Online' : 'Produção não habilitada',
-    badge: pronta ? 'ONLINE' : 'BLOQUEADA',
+    status,
+    badge: pronta ? 'PRONTA' : 'BLOQUEADA',
     habilitada,
     release_configurada: releaseConfigurada,
     pronta,
     git_sha: null,
-    mensagem: pronta
-      ? 'Produção pronta para promoção controlada.'
-      : 'Prepare o ambiente de produção antes de liberar a promoção.',
+    mensagem,
     bloqueios: evaluation.bloqueios,
   };
 }
 
+// Última versão efetivamente publicada em produção (registro PUBLICADA mais recente).
+function lastPublished(rows = []) {
+  const row = rows.find((item) => item.status_publicacao === 'PUBLICADA');
+  if (!row) return null;
+  const resumo = parseResumo(row.resumo_json);
+  return {
+    git_sha: row.git_sha || null,
+    data: row.data_fim || row.data_criacao || null,
+    usuario: resumo.nome_usuario || null,
+    deployment_id: resumo.release?.deployment_id || null,
+  };
+}
+
+// em_dia: produção já está na versão homologada; pendente: há versão nova; desconhecida: sem SHA para comparar.
+export function syncStatus(homologSha, publicada) {
+  if (!homologSha) return 'desconhecida';
+  if (publicada?.git_sha && publicada.git_sha === homologSha) return 'em_dia';
+  return 'pendente';
+}
+
 export async function getPublicationStatus(queryable, options = {}) {
-  const [migrations, categorias, produtos, lastCatalog] = await sequentialQueries(queryable, [
-    [`SELECT 1`, []],
+  const [categorias, produtos, lastCatalog] = await sequentialQueries(queryable, [
     [`SELECT count(*) FILTER (WHERE ativo = true)::int AS total FROM app.tab_categoria`, []],
     [`SELECT count(*) FILTER (WHERE ativo = true)::int AS total FROM app.tab_produto`, []],
     [`
@@ -217,14 +271,15 @@ export async function getPublicationStatus(queryable, options = {}) {
     `, []],
   ]);
 
-  let migrationsAplicadas = [];
+  // null = o usuário de runtime não tem leitura do ledger (proteção do banco), e não "nenhuma migration".
+  let migrationsAplicadas = null;
   try {
     const ledger = await queryable.query(
       `SELECT migration_id FROM app.schema_migrations ORDER BY applied_at ASC`,
     );
     migrationsAplicadas = ledger.rows.map((row) => row.migration_id);
   } catch {
-    migrationsAplicadas = [];
+    migrationsAplicadas = null;
   }
 
   const publicacoes = await queryable.query(
@@ -237,10 +292,17 @@ export async function getPublicationStatus(queryable, options = {}) {
     `,
   );
 
-  const producao = productionReadiness(options);
+  const deployment = homologDeploymentInfo();
+  const publicada = lastPublished(publicacoes.rows);
+  const producao = {
+    ...productionReadiness(options),
+    git_sha: publicada?.git_sha || null,
+    ultima_publicacao: publicada,
+    sincronia: syncStatus(deployment.git_sha, publicada),
+  };
   return {
     homolog: {
-      git_sha: currentHomologSha(),
+      ...deployment,
       vercel_status: process.env.VERCEL ? 'conectado' : 'local',
       database_status: 'conectado',
       migrations: migrationsAplicadas,

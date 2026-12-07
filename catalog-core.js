@@ -129,14 +129,34 @@
     return cached;
   }
 
+  // Busca antecipada iniciada no <head> da página (window.__catalogoPrefetch): usada uma única vez,
+  // só quando a URL for a mesma. Assim o cardápio não espera CSS e scripts para começar a carregar.
+  function takePrefetched(url) {
+    try {
+      const pre = window.__catalogoPrefetch;
+      if (!pre || pre.url !== url || !pre.promise) return null;
+      window.__catalogoPrefetch = null;
+      return pre.promise;
+    } catch {
+      return null;
+    }
+  }
+
   async function loadFromApi() {
     const slug = currentEmpresaSlug();
     const url = slug ? `/api/catalogo?empresa=${encodeURIComponent(slug)}` : '/api/catalogo';
-    const response = await fetch(url, {
-      method: 'GET',
-      headers: { Accept: 'application/json' },
-      cache: 'no-store',
-    });
+    let response = null;
+    const prefetched = takePrefetched(url);
+    if (prefetched) {
+      try { response = await prefetched; } catch { response = null; }
+    }
+    if (!response) {
+      response = await fetch(url, {
+        method: 'GET',
+        headers: { Accept: 'application/json' },
+        cache: 'no-store',
+      });
+    }
     if (!response.ok) {
       if (!CATALOG_SOURCE.products.length) applyCatalogSource(null);
       throw new Error('catalog_unavailable');

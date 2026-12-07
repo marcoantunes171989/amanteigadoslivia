@@ -346,6 +346,17 @@ test('listVendas: periodo=mes usa início do mês em SP e não aceita timestamp 
   assert.deepEqual(ids, ['inicio-outubro', 'ontem']);
 });
 
+test('listVendas: filtro por empresa usa apenas tab_venda_empresa', async () => {
+  const calls = [];
+  await listVendas(vendasPool([], calls), {
+    periodo: 'hoje',
+    id_empresa: 'b2000000-0000-4000-8000-000000000002',
+  }, { now: NOW_SP });
+  const sql = String(calls[0]?.sql || '');
+  assert.match(sql, /tab_venda_empresa/);
+  assert.doesNotMatch(sql, /v\.id_empresa/);
+});
+
 test('listVendas: SQL de hoje/mês não contém now() nem tolerância; usa um único $2 = agora', async () => {
   const calls = [];
   await listVendas(vendasPool([], calls), { periodo: 'hoje' }, { now: NOW_SP });

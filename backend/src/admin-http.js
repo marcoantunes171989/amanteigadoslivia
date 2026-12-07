@@ -7,17 +7,25 @@ import {
   readSessionToken,
   signSession,
 } from './admin-auth.js';
-import { AUDIT_ACTIONS, AUDIT_CSV_MAX_ROWS, auditPaginationMeta, parseAuditPagination, recordAudit } from './admin-audit.js';
+import { AUDIT_ACTIONS, AUDIT_CSV_MAX_ROWS, auditPaginationMeta, listProdutoHistorico, parseAuditPagination, recordAudit } from './admin-audit.js';
 import { resolveAmbiente } from './ambiente.js';
-import { computeProdutoAlteracaoDelta, executeAdminAction, getAdminCatalog } from './admin-catalog.js';
+import { buildProdutoAgendamento, describeProdutoCadastro, executeAdminAction, getAdminCatalog } from './admin-catalog.js';
 import { assertSameOrigin, isMutableMethod } from './admin-csrf.js';
 import { AdminError, toClientError } from './admin-errors.js';
 import { getPublicationStatus, createPublicacao, processDuePublications, promoteToProduction, readinessFromDeps, validatePromotionDryRun } from './admin-publish.js';
 import { assertLoginRateLimit, assertPublicFormRateLimit, PEDIDO_TRACK_MAX_ATTEMPTS } from './admin-rate-limit.js';
 import { getReports, toCsv } from './admin-reports.js';
 import { captureVenda, getPedidoAcompanhamento, listVendas, updateVendaStatus } from './admin-sales.js';
-import { cancelScheduledChange, listScheduledChanges, parseSaoPauloDateTime, processDueScheduledChanges, scheduleChange } from './admin-schedule.js';
-import { createSignedImageUpload } from './admin-storage.js';
+import { cancelPendingScheduledChanges, cancelScheduledChange, listScheduledChanges, parseSaoPauloDateTime, processDueScheduledChanges, scheduleChange } from './admin-schedule.js';
+import {
+  ALLOWED_IMAGE_MIME,
+  MAX_IMAGE_BYTES,
+  createSignedImageUpload,
+  loadAppMediaBinary,
+  resolveImageStoragePath,
+  saveAppMediaBinary,
+  validateImageUploadMeta,
+} from './admin-storage.js';
 import { assertSuperAdmin, createUsuario, findUsuarioByLogin, isSuperAdminPerfil, listUsuarios, loadActor, resetUsuarioSenha, SQL_USERS, touchUltimoLogin, updateUsuario } from './admin-users.js';
 import { getCatalogPayload } from './catalog.js';
 import { broadcastCatalogUpdated, broadcastSiteUpdated, getCatalogRevision } from './catalog-revision.js';
@@ -32,6 +40,7 @@ import {
   listEmpresas,
   publicEmpresaPayload,
   resolveEmpresa,
+  semDadosInternos,
   setEmpresaAtivo,
   updateEmpresa,
   updateEmpresaTema,
@@ -73,6 +82,54 @@ async function scopedAdminCatalog(pool, idEmpresa) {
 
 function sessionEmpresaId(session) {
   return session?.id_empresa || EMPRESA_PADRAO_ID;
+}
+
+function requestHostName(request) {
+  const host = request?.headers?.host || request?.headers?.['x-forwarded-host'] || '';
+  return String(Array.isArray(host) ? host[0] : host).split(',')[0].trim().toLowerCase().replace(/:\d+$/, '');
+}
+
+/** Hosts de plataforma (sem estabelecimento fixo na URL). */
+function isPlatformAdminHost(hostName) {
+  const host = String(hostName || '').trim().toLowerCase();
+  return !host
+    || host === 'localhost'
+    || host === '127.0.0.1'
+    || host === 'cardapio.pedidoprime.com.br'
+    || host === 'amanteigadoslivia.vercel.app'
+    || host.endsWith('.vercel.app');
+}
+
+/**
+ * Em subdomínio/domínio de loja, o estabelecimento da URL manda no painel
+ * (nome no menu, escopo e cookie). Em host de plataforma, permanece o id da sessão.
+ */
+async function resolveAdminEmpresaForRequest(pool, request, session) {
+  const hostName = requestHostName(request);
+  const sessionId = String(sessionEmpresaId(session));
+  if (isPlatformAdminHost(hostName)) {
+    const payload = await getEmpresaTemaById(pool, sessionId);
+    return {
+      hostName,
+      idEmpresa: String(payload?.empresa?.id_empresa || sessionId),
+      empresa: payload?.empresa || null,
+      tema: payload?.tema || null,
+      rebindSession: false,
+    };
+  }
+
+  const urlEmpresa = await resolveEmpresa(pool, { host: hostName });
+  const hostId = String(urlEmpresa?.empresa?.id_empresa || EMPRESA_PADRAO_ID);
+  if (!isSuperAdminPerfil(session) && hostId !== sessionId) {
+    throw new AdminError(403, 'forbidden', 'Sessão não pertence a este estabelecimento.');
+  }
+  return {
+    hostName,
+    idEmpresa: hostId,
+    empresa: urlEmpresa?.empresa || null,
+    tema: urlEmpresa?.tema || null,
+    rebindSession: hostId !== sessionId,
+  };
 }
 
 const GENERIC_LOGIN_ERROR = 'Usuário ou senha inválidos.';
@@ -135,6 +192,27 @@ function sendError(response, error) {
   sendJson(response, mapped.status, mapped.body);
 }
 
+export async function readBinaryBody(request) {
+  if (request?.body != null) {
+    if (Buffer.isBuffer(request.body)) return request.body;
+    if (typeof request.body === 'string') return Buffer.from(request.body);
+    if (request.body instanceof ArrayBuffer) return Buffer.from(request.body);
+    if (ArrayBuffer.isView(request.body)) {
+      return Buffer.from(request.body.buffer, request.body.byteOffset, request.body.byteLength);
+    }
+  }
+
+  if (typeof request?.[Symbol.asyncIterator] !== 'function') {
+    return Buffer.alloc(0);
+  }
+
+  const chunks = [];
+  for await (const chunk of request) {
+    chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+  }
+  return chunks.length ? Buffer.concat(chunks) : Buffer.alloc(0);
+}
+
 export async function readJsonBody(request) {
   if (request?.body != null) {
     if (Buffer.isBuffer(request.body)) {
@@ -163,6 +241,13 @@ export async function readJsonBody(request) {
   }
   const text = Buffer.concat(chunks).toString('utf8').trim();
   return text ? JSON.parse(text) : {};
+}
+
+function firstQueryParam(request, name) {
+  const value = request?.query?.[name];
+  if (Array.isArray(value)) return String(value[0] || '').trim();
+  if (value == null) return '';
+  return String(value).trim();
 }
 
 function requestId(request) {
@@ -219,6 +304,37 @@ function catalogActionName(recurso, acao) {
     'produto:desativar': AUDIT_ACTIONS.DESATIVAR_PRODUTO,
   };
   return map[`${recurso}:${acao}`] || `${String(recurso || '').toUpperCase()}_${String(acao || '').toUpperCase()}`;
+}
+
+function dadosProdutoAudit(acao, dados) {
+  if (acao === 'ativar') return { ...dados, ativo: true };
+  if (acao === 'desativar') return { ...dados, ativo: false };
+  return dados;
+}
+
+function produtoAuditPayload(antes, dados, categorias) {
+  const relato = describeProdutoCadastro(antes, dados, categorias);
+  return {
+    descricao_evento: relato.resumo,
+    detalhes_json: {
+      data_cadastro: relato.data_cadastro,
+      data_alteracao: relato.data_alteracao,
+      alteracoes: relato.alteracoes,
+    },
+  };
+}
+
+async function produtoAntesDoCatalogo(pool, id) {
+  if (!id) return { produto: null, categorias: [] };
+  try {
+    const catalogo = await getAdminCatalog(pool);
+    return {
+      produto: (catalogo.produtos || []).find((item) => String(item.id_produto) === String(id)) || null,
+      categorias: catalogo.categorias || [],
+    };
+  } catch {
+    return { produto: null, categorias: [] };
+  }
 }
 
 async function notifyCatalogChanged(pool) {
@@ -332,8 +448,7 @@ export async function handleAdminLogin(request, response, { getPool, logDatabase
     await touchUltimoLogin(pool, user.id_usuario_admin);
 
     // Empresa da URL (Host / ?empresa / body.empresa) deve ser respeitada no login.
-    const host = request.headers?.host || request.headers?.['x-forwarded-host'] || '';
-    const hostName = String(Array.isArray(host) ? host[0] : host).split(',')[0].trim().toLowerCase().replace(/:\d+$/, '');
+    const hostName = requestHostName(request);
     const slugUrl = String(body?.empresa || body?.slug || body?.empresa_slug || '').trim();
     const urlEmpresa = await resolveEmpresa(pool, {
       slug: slugUrl,
@@ -341,12 +456,7 @@ export async function handleAdminLogin(request, response, { getPool, logDatabase
     });
     const userEmpresaId = String(await resolveUsuarioEmpresaId(pool, user.id_usuario_admin));
     const isSuper = isSuperAdminPerfil({ perfil: user.perfil_usuario });
-    const platformHost = !hostName
-      || hostName === 'localhost'
-      || hostName === '127.0.0.1'
-      || hostName === 'amanteigadoslivia.vercel.app'
-      || hostName.endsWith('.vercel.app');
-    const urlForcesTenant = Boolean(slugUrl) || !platformHost;
+    const urlForcesTenant = Boolean(slugUrl) || !isPlatformAdminHost(hostName);
 
     if (urlForcesTenant && !isSuper && String(urlEmpresa.empresa.id_empresa) !== userEmpresaId) {
       await fail(pool);
@@ -442,12 +552,36 @@ export async function handleAdminSessao(request, response, deps = {}) {
   try {
     const session = assertAdminSession(request);
     let idEmpresa = sessionEmpresaId(session);
-    if (!session.id_empresa && typeof deps.getPool === 'function') {
-      idEmpresa = await resolveUsuarioEmpresaId(requirePool(deps.getPool), session.id_usuario_admin);
+    let empresa = null;
+    let tema = null;
+
+    if (typeof deps.getPool === 'function') {
+      const pool = requirePool(deps.getPool);
+      if (!session.id_empresa) {
+        idEmpresa = await resolveUsuarioEmpresaId(pool, session.id_usuario_admin);
+      }
+      const resolved = await resolveAdminEmpresaForRequest(pool, request, {
+        ...session,
+        id_empresa: idEmpresa,
+      });
+      idEmpresa = resolved.idEmpresa;
+      empresa = resolved.empresa;
+      tema = resolved.tema;
+      if (resolved.rebindSession) {
+        const token = signSession(process.env.ADMIN_SESSION_SECRET, {
+          id_usuario_admin: session.id_usuario_admin,
+          email: session.email,
+          perfil: session.perfil,
+          protegido: session.protegido === true,
+          nome_usuario: session.nome_usuario || null,
+          id_empresa: String(idEmpresa),
+        });
+        response.setHeader('Set-Cookie', buildSessionCookie(token, {
+          secure: isSecureRequest(request),
+        }));
+      }
     }
-    const empresaPayload = typeof deps.getPool === 'function'
-      ? await getEmpresaTemaById(requirePool(deps.getPool), idEmpresa)
-      : null;
+
     sendJson(response, 200, {
       autenticado: true,
       ambiente: resolveAmbiente(),
@@ -459,8 +593,8 @@ export async function handleAdminSessao(request, response, deps = {}) {
         nome_usuario: session.nome_usuario || null,
         id_empresa: String(idEmpresa),
       },
-      empresa: empresaPayload?.empresa || null,
-      tema: empresaPayload?.tema || null,
+      empresa,
+      tema,
     });
   } catch (error) {
     sendError(response, error);
@@ -505,13 +639,13 @@ export async function handlePublicEmpresa(request, response, deps = {}) {
       slug: url.searchParams.get('empresa') || url.searchParams.get('slug') || '',
       host: Array.isArray(host) ? host[0] : host,
     });
-    sendJson(response, 200, { ok: true, ...payload });
+    sendJson(response, 200, { ok: true, ...semDadosInternos(payload) });
   } catch (error) {
     if (typeof deps.logDatabaseError === 'function') {
       deps.logDatabaseError('[empresa] public request failed', error);
     }
     // Fallback permanente: nunca quebra a loja atual.
-    sendJson(response, 200, { ok: true, ...publicEmpresaPayload(DEFAULT_EMPRESA, DEFAULT_TEMA) });
+    sendJson(response, 200, { ok: true, ...semDadosInternos(publicEmpresaPayload(DEFAULT_EMPRESA, DEFAULT_TEMA)) });
   }
 }
 
@@ -551,13 +685,30 @@ export async function handleAdminEmpresa(request, response, deps = {}) {
   }
 
   await withAdmin(request, response, deps, async ({ pool, session }) => {
-    const idEmpresaSessao = sessionEmpresaId(session);
+    const resolved = await resolveAdminEmpresaForRequest(pool, request, session);
+    const idEmpresaSessao = resolved.idEmpresa;
+    if (resolved.rebindSession) {
+      const token = signSession(process.env.ADMIN_SESSION_SECRET, {
+        id_usuario_admin: session.id_usuario_admin,
+        email: session.email,
+        perfil: session.perfil,
+        protegido: session.protegido === true,
+        nome_usuario: session.nome_usuario || null,
+        id_empresa: String(idEmpresaSessao),
+      });
+      response.setHeader('Set-Cookie', buildSessionCookie(token, {
+        secure: isSecureRequest(request),
+      }));
+    }
 
     if (request.method === 'GET') {
-      const atual = await getEmpresaTemaById(pool, idEmpresaSessao);
+      const atual = {
+        empresa: resolved.empresa,
+        tema: resolved.tema,
+      };
       const empresas = isSuperAdminPerfil(session)
         ? await listEmpresas(pool)
-        : [atual.empresa];
+        : [atual.empresa].filter(Boolean);
       sendJson(response, 200, {
         ok: true,
         ...atual,
@@ -734,6 +885,13 @@ export async function handleAdminCatalog(request, response, deps = {}) {
   await withAdmin(request, response, deps, async ({ pool, session, requestId: reqId }) => {
     if (request.method === 'GET') {
       const idEmpresa = sessionEmpresaId(session);
+      const historicoId = new URL(request.url || 'http://localhost/api/admin/catalogo', 'http://localhost').searchParams.get('historico');
+      if (historicoId) {
+        await assertRecursoEmpresa(pool, 'tab_produto_empresa', 'id_produto', historicoId, idEmpresa);
+        const eventos = await listProdutoHistorico(pool, historicoId);
+        sendJson(response, 200, { ok: true, id_produto: historicoId, eventos });
+        return;
+      }
       sendJson(response, 200, {
         ...(await scopedAdminCatalog(pool, idEmpresa)),
         sessao: {
@@ -762,6 +920,10 @@ export async function handleAdminCatalog(request, response, deps = {}) {
     const acao = body.acao;
     const id = body.id || body.id_categoria || body.id_produto || dados.id_categoria || dados.id_produto;
 
+    const snapshotProduto = recurso === 'produto'
+      ? await produtoAntesDoCatalogo(pool, id)
+      : { produto: null, categorias: [] };
+
     if (aplicar === 'agendar') {
       const idEmpresaAgenda = sessionEmpresaId(session);
       if (id) {
@@ -773,17 +935,11 @@ export async function handleAdminCatalog(request, response, deps = {}) {
       }
       const vigencia = parseSaoPauloDateTime(dados.data_agendada || body.data_agendada, dados.hora_agendada || body.hora_agendada);
       let dadosAgendamento = { ...dados, recurso, acao, id };
-      if (recurso === 'produto' && acao === 'editar' && id) {
-        // Agenda só os campos que o admin de fato alterou no modal, para que campos
-        // não tocados sigam o valor vigente no momento da aplicação (ver
-        // computeProdutoAlteracaoDelta) em vez de sobrescrever edições manuais feitas
-        // entre o agendamento e a execução.
-        const catalogoAtual = await getAdminCatalog(pool);
-        const produtoAtual = catalogoAtual.produtos.find((item) => String(item.id_produto) === String(id));
-        if (produtoAtual) {
-          const delta = computeProdutoAlteracaoDelta(produtoAtual, dados);
-          dadosAgendamento = { ...delta, recurso, acao, id };
-        }
+      if (recurso === 'produto' && acao === 'editar' && snapshotProduto.produto) {
+        // Campos que não são o valor de venda continuam só no delta. Preço,
+        // promoção, data e hora entram sempre, para a próxima edição mostrar
+        // o que foi agendado.
+        dadosAgendamento = { ...buildProdutoAgendamento(snapshotProduto.produto, dados), recurso, acao, id };
       }
       const scheduled = await scheduleChange(pool, {
         id_usuario_admin: session.id_usuario_admin,
@@ -792,13 +948,20 @@ export async function handleAdminCatalog(request, response, deps = {}) {
         data_vigencia: vigencia,
         dados_alteracao: dadosAgendamento,
       });
+      if (id) {
+        await cancelPendingScheduledChanges(pool, id, { exceptId: scheduled.id_alteracao_agendada });
+      }
+      const auditProduto = recurso === 'produto'
+        ? produtoAuditPayload(snapshotProduto.produto, dadosProdutoAudit(acao, dados), snapshotProduto.categorias)
+        : null;
       await recordAudit(pool, {
         id_usuario_admin: session.id_usuario_admin,
         acao: AUDIT_ACTIONS.AGENDAR_ALTERACAO,
         entidade: recurso,
         id_registro: scheduled.id_registro,
         sucesso: true,
-        descricao_evento: 'Alteração agendada.',
+        descricao_evento: auditProduto?.descricao_evento || 'Alteração agendada.',
+        detalhes_json: auditProduto?.detalhes_json || null,
         identificador_requisicao: reqId,
       });
       sendJson(response, 200, { ok: true, agendada: true, alteracao: scheduled });
@@ -816,19 +979,26 @@ export async function handleAdminCatalog(request, response, deps = {}) {
     }
 
     const result = await executeAdminAction(pool, body);
+    if (id && (recurso === 'produto' || recurso === 'categoria') && String(acao || '') === 'editar') {
+      await cancelPendingScheduledChanges(pool, id);
+    }
     if (result?.categoria?.id_categoria) {
       await linkCategoriaEmpresa(pool, result.categoria.id_categoria, idEmpresa);
     }
     if (result?.produto?.id_produto) {
       await linkProdutoEmpresa(pool, result.produto.id_produto, idEmpresa);
     }
+    const auditProduto = recurso === 'produto'
+      ? produtoAuditPayload(snapshotProduto.produto, dadosProdutoAudit(acao, dados), snapshotProduto.categorias)
+      : null;
     await recordAudit(pool, {
       id_usuario_admin: session.id_usuario_admin,
       acao: catalogActionName(recurso, acao),
       entidade: recurso,
       id_registro: result?.categoria?.id_categoria || result?.produto?.id_produto || id,
       sucesso: true,
-      descricao_evento: 'Alteração imediata de catálogo.',
+      descricao_evento: auditProduto?.descricao_evento || 'Alteração imediata de catálogo.',
+      detalhes_json: auditProduto?.detalhes_json || null,
       identificador_requisicao: reqId,
     });
     await notifyCatalogChanged(pool);
@@ -839,17 +1009,29 @@ export async function handleAdminCatalog(request, response, deps = {}) {
 export async function handleAdminVendas(request, response, deps = {}) {
   response.setHeader('Cache-Control', 'no-store');
   await withAdmin(request, response, deps, async ({ pool, session, requestId: reqId }) => {
+    const resolved = await resolveAdminEmpresaForRequest(pool, request, session);
+    const idEmpresa = resolved.idEmpresa;
+    if (resolved.rebindSession) {
+      const token = signSession(process.env.ADMIN_SESSION_SECRET, {
+        id_usuario_admin: session.id_usuario_admin,
+        email: session.email,
+        perfil: session.perfil,
+        protegido: session.protegido === true,
+        nome_usuario: session.nome_usuario || null,
+        id_empresa: String(idEmpresa),
+      });
+      response.setHeader('Set-Cookie', buildSessionCookie(token, {
+        secure: isSecureRequest(request),
+      }));
+    }
+
     if (request.method === 'GET') {
       const url = new URL(request.url || 'http://localhost/api/admin/vendas', 'http://localhost');
-      const idEmpresa = sessionEmpresaId(session);
       let vendas = await listVendas(pool, {
         ...Object.fromEntries(url.searchParams.entries()),
         id_empresa: idEmpresa,
       });
-      const vendaIds = await listIdsByEmpresa(pool, 'tab_venda_empresa', 'id_venda', idEmpresa);
-      if (vendaIds) {
-        vendas = vendas.filter((item) => vendaIds.has(String(item.id_venda)));
-      }
+      // Não filtra de novo só por vínculo: listVendas já inclui órfãos com coluna id_empresa.
       sendJson(response, 200, { vendas });
       return;
     }
@@ -859,7 +1041,7 @@ export async function handleAdminVendas(request, response, deps = {}) {
     }
     const body = await readJsonBody(request);
     const idVenda = body.id_venda || body.id;
-    await assertRecursoEmpresa(pool, 'tab_venda_empresa', 'id_venda', idVenda, sessionEmpresaId(session));
+    await assertRecursoEmpresa(pool, 'tab_venda_empresa', 'id_venda', idVenda, idEmpresa);
     const venda = await updateVendaStatus(pool, idVenda, body.status_venda || body.status);
     await recordAudit(pool, {
       id_usuario_admin: session.id_usuario_admin,
@@ -1097,7 +1279,13 @@ export async function handleAdminAlteracoes(request, response, deps = {}) {
   response.setHeader('Cache-Control', 'no-store');
   await withAdmin(request, response, deps, async ({ pool, session, requestId: reqId }) => {
     if (request.method === 'GET') {
-      sendJson(response, 200, { alteracoes: await listScheduledChanges(pool) });
+      const url = new URL(request.url || 'http://localhost/api/admin/alteracoes-agendadas', 'http://localhost');
+      sendJson(response, 200, {
+        alteracoes: await listScheduledChanges(pool, {
+          status: url.searchParams.get('status') || undefined,
+          id_registro: url.searchParams.get('id_registro') || undefined,
+        }),
+      });
       return;
     }
     if (request.method !== 'POST') {
@@ -1210,6 +1398,78 @@ export async function handleAdminUploadUrl(request, response, deps = {}) {
   });
 }
 
+export async function handleAdminUploadBin(request, response, deps = {}) {
+  response.setHeader('Cache-Control', 'no-store');
+  await withAdmin(request, response, deps, async ({ pool, session }) => {
+    if (request.method !== 'PUT' && request.method !== 'POST') {
+      sendJson(response, 405, { error: 'method_not_allowed' });
+      return;
+    }
+
+    const fromQuery = firstQueryParam(request, 'id');
+    const fromSlug = firstQueryParam(request, 'slug');
+    const fromPath = String(fromSlug || request?.url || '').match(/imagens\/bin\/([^/?#]+)/)?.[1] || '';
+    const midiaId = decodeURIComponent(fromQuery || fromPath || '').trim();
+    const pasta = String(request?.headers?.['x-image-pasta'] || firstQueryParam(request, 'pasta') || 'produtos').trim();
+    const nomeArquivo = String(request?.headers?.['x-image-nome'] || firstQueryParam(request, 'nome') || 'imagem.jpg').trim();
+    if (!midiaId) {
+      throw new AdminError(400, 'validation_error', 'Identificador de mídia é obrigatório.');
+    }
+    const tipoMime = String(request?.headers?.['content-type'] || 'image/jpeg')
+      .split(';')[0]
+      .trim()
+      .toLowerCase();
+
+    const bytes = await readBinaryBody(request);
+    validateImageUploadMeta({
+      nome_arquivo: nomeArquivo,
+      tipo_mime: tipoMime,
+      tamanho_bytes: bytes.length,
+    });
+
+    const extension = tipoMime === 'image/png' ? 'png' : tipoMime === 'image/webp' ? 'webp' : 'jpg';
+    const pathName = resolveImageStoragePath({ pasta, nome_arquivo: nomeArquivo, extension });
+    const saved = await saveAppMediaBinary(pool, {
+      midiaId,
+      mime: tipoMime,
+      bytes,
+      pathName,
+      idUsuarioAdmin: session?.id_usuario_admin || null,
+    });
+    sendJson(response, 200, { ok: true, ...saved });
+  });
+}
+
+export async function handlePublicMidia(request, response, deps = {}) {
+  response.setHeader('Cache-Control', 'public, max-age=86400, immutable');
+  try {
+    if (request.method !== 'GET' && request.method !== 'HEAD') {
+      sendJson(response, 405, { error: 'method_not_allowed' });
+      return;
+    }
+    const pool = requirePool(deps.getPool);
+    const fromQuery = firstQueryParam(request, 'id');
+    const fromUrl = String(request?.url || '').match(/\/api\/midia\/([^/?#]+)/)?.[1] || '';
+    const midiaId = decodeURIComponent(fromQuery || fromUrl || '').trim();
+    const media = await loadAppMediaBinary(pool, midiaId);
+    if (!media || !ALLOWED_IMAGE_MIME.includes(media.mime) || media.bytes.length > MAX_IMAGE_BYTES) {
+      sendJson(response, 404, { error: 'not_found', message: 'Imagem não encontrada.' });
+      return;
+    }
+    response.statusCode = 200;
+    response.setHeader('Content-Type', media.mime);
+    response.setHeader('Content-Length', String(media.bytes.length));
+    if (request.method === 'HEAD') {
+      response.end();
+      return;
+    }
+    response.end(media.bytes);
+  } catch (error) {
+    logRequestFailure(deps.logDatabaseError, '[midia] request failed', error);
+    sendError(response, error);
+  }
+}
+
 async function notifySiteChanged(pool) {
   try {
     const revision = await getCatalogRevision(pool);
@@ -1230,6 +1490,7 @@ function contentAuditAction(acao) {
 export async function handleAdminConteudo(request, response, deps = {}) {
   response.setHeader('Cache-Control', 'no-store');
   await withAdmin(request, response, deps, async ({ pool, session, requestId: reqId }) => {
+    assertSuperAdmin(session);
     if (request.method === 'GET') {
       sendJson(response, 200, await getAdminSiteContent(pool));
       return;
@@ -1257,6 +1518,7 @@ export async function handleAdminConteudo(request, response, deps = {}) {
 export async function handleAdminSolicitacoes(request, response, deps = {}) {
   response.setHeader('Cache-Control', 'no-store');
   await withAdmin(request, response, deps, async ({ pool, session, requestId: reqId }) => {
+    assertSuperAdmin(session);
     if (request.method === 'GET') {
       const url = new URL(request.url || 'http://localhost/api/admin/solicitacoes', 'http://localhost');
       const solicitacoes = await listSolicitacoesEncomenda(pool, Object.fromEntries(url.searchParams.entries()));
@@ -1367,8 +1629,12 @@ export async function handlePublicPedido(request, response, deps = {}) {
     const url = new URL(request.url || 'http://localhost/api/pedido', 'http://localhost');
     const pool = requirePool(deps.getPool);
     const host = request?.headers?.host || request?.headers?.['x-forwarded-host'] || '';
+    const slug = url.searchParams.get('empresa')
+      || url.searchParams.get('slug')
+      || slugFromReferer(request.headers?.referer || request.headers?.Referer)
+      || '';
     const empresaCtx = await resolveEmpresa(pool, {
-      slug: url.searchParams.get('empresa') || url.searchParams.get('slug') || '',
+      slug,
       host: Array.isArray(host) ? host[0] : host,
     });
     const result = await getPedidoAcompanhamento(pool, {
@@ -1376,6 +1642,21 @@ export async function handlePublicPedido(request, response, deps = {}) {
       telefone: url.searchParams.get('telefone') || url.searchParams.get('whatsapp'),
       id_empresa: empresaCtx.empresa.id_empresa,
     });
+    // Sana órfãos encontrados: garante vínculo para o próximo avanço no admin.
+    try {
+      if (result?.venda?.id_venda) {
+        await linkVendaEmpresa(pool, result.venda.id_venda, empresaCtx.empresa.id_empresa);
+      }
+      if (Array.isArray(result?.pedidos)) {
+        for (const item of result.pedidos) {
+          if (item?.venda?.id_venda) {
+            await linkVendaEmpresa(pool, item.venda.id_venda, empresaCtx.empresa.id_empresa);
+          }
+        }
+      }
+    } catch {
+      // best-effort: não derruba a consulta
+    }
     sendJson(response, 200, { ok: true, ...result });
   } catch (error) {
     logRequestFailure(deps.logDatabaseError, '[pedido] request failed', error);

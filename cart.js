@@ -2,7 +2,27 @@
   'use strict';
 
   const CART_VERSION = 1;
-  const STORAGE_KEY = 'amanteigados_carrinho_v1';
+  const DEFAULT_STORE = 'amanteigados-livia';
+
+  /** Slug da loja pela URL (/loja/{slug}/... ou ?empresa=). Vazio na loja padrão e em subdomínios. */
+  function storeSlugFromLocation() {
+    try {
+      const params = new URLSearchParams(window.location.search);
+      const fromQuery = params.get('empresa') || params.get('slug');
+      if (fromQuery) return String(fromQuery).toLowerCase();
+      const match = String(window.location.pathname || '').match(/^\/loja\/([a-z0-9-]+)(?:\/|$)/i);
+      return match ? match[1].toLowerCase() : '';
+    } catch {
+      return '';
+    }
+  }
+
+  // Cada loja tem o seu carrinho: lojas em /loja/{slug} no mesmo domínio não misturam itens.
+  // A loja padrão mantém a chave antiga, então os carrinhos já existentes continuam valendo.
+  const STORE_SLUG = storeSlugFromLocation();
+  const STORAGE_KEY = STORE_SLUG && STORE_SLUG !== DEFAULT_STORE
+    ? `amanteigados_carrinho_v1:${STORE_SLUG}`
+    : 'amanteigados_carrinho_v1';
   const LEGACY_KEY = 'amanteigadosLivia.demoCart.v1';
 
   let memoryCart = { version: CART_VERSION, items: [] };
@@ -10,6 +30,35 @@
 
   function emptyCart() {
     return { version: CART_VERSION, items: [] };
+  }
+
+  /** Opções escolhidas (ponto da carne, adicionais): só campos conhecidos, preço em centavos inteiros. */
+  function cleanOptions(list) {
+    if (!Array.isArray(list)) return [];
+    return list
+      .map((o) => ({
+        g: String(o?.g ?? ''),
+        i: String(o?.i ?? ''),
+        gt: String(o?.gt ?? '').slice(0, 60),
+        n: String(o?.n ?? '').slice(0, 60),
+        p: Number.isInteger(o?.p) && o.p >= 0 ? o.p : 0,
+      }))
+      .filter((o) => o.g && o.i && o.n);
+  }
+
+  function cleanNote(note) {
+    return String(note ?? '').replace(/[\u0000-\u001f\u007f]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 140);
+  }
+
+  /** Mesma loja + mesmo produto + mesmas opções/observação = mesma linha da sacola. */
+  function lineKeyOf(productId, options, note) {
+    const sig = options.map((o) => `${o.g}:${o.i}`).sort().join(',');
+    const n = cleanNote(note);
+    return sig || n ? `${productId}#${sig}#${n}` : String(productId);
+  }
+
+  function extrasCents(options) {
+    return (options || []).reduce((sum, o) => sum + (Number.isInteger(o.p) ? o.p : 0), 0);
   }
 
   function cloneCart(cart) {
@@ -21,6 +70,9 @@
         name: item.name || null,
         image: item.image || null,
         unitPrice: item.unitPrice ?? null,
+        options: cleanOptions(item.options),
+        note: cleanNote(item.note),
+        lineKey: item.lineKey || lineKeyOf(item.productId, cleanOptions(item.options), item.note),
       })),
     };
   }
@@ -43,14 +95,20 @@
       if (!rawItem || typeof rawItem !== 'object') continue;
       const productId = rawItem.productId ?? rawItem.id_produto ?? rawItem.id;
       const quantity = rawItem.quantity ?? rawItem.quantidade;
-      if (!isValidId(productId) || !isValidQty(quantity) || seen.has(productId)) continue;
-      seen.add(productId);
+      const options = cleanOptions(rawItem.options);
+      const note = cleanNote(rawItem.note);
+      const lineKey = lineKeyOf(productId, options, note);
+      if (!isValidId(productId) || !isValidQty(quantity) || seen.has(lineKey)) continue;
+      seen.add(lineKey);
       items.push({
         productId,
         quantity,
         name: typeof rawItem.name === 'string' ? rawItem.name : null,
         image: typeof rawItem.image === 'string' ? rawItem.image : null,
         unitPrice: Number.isFinite(rawItem.unitPrice) ? rawItem.unitPrice : null,
+        options,
+        note,
+        lineKey,
       });
     }
     return { version: CART_VERSION, items };
@@ -135,16 +193,26 @@
     return loadCart().items.map((item) => {
       const snap = snapshot(item.productId);
       const currentPrice = snap?.unitPrice;
-      const unitPrice = Number.isFinite(currentPrice) ? currentPrice : (item.unitPrice ?? 0);
+      const extras = extrasCents(item.options);
+      // item.unitPrice guardado já inclui os extras; o preço do catálogo (vigente) não.
+      const basePrice = Number.isFinite(currentPrice)
+        ? currentPrice
+        : Math.max(0, ((item.unitPrice ?? 0) * 100 - extras) / 100);
+      const unitPrice = Math.round(basePrice * 100 + extras) / 100;
       return {
         productId: item.productId,
+        lineKey: item.lineKey,
+        options: item.options,
+        note: item.note,
+        extrasUnit: extras / 100,
+        baseUnitPrice: basePrice,
         quantity: item.quantity,
         name: snap?.name || item.name || 'Produto',
         image: snap?.image || item.image || null,
         unitPrice,
         effectivePrice: unitPrice,
-        subtotal: unitPrice * item.quantity,
-        priceChanged: Number.isFinite(item.unitPrice) && Number.isFinite(currentPrice) && item.unitPrice !== currentPrice,
+        subtotal: Math.round(unitPrice * 100) * item.quantity / 100,
+        priceChanged: Number.isFinite(item.unitPrice) && Number.isFinite(currentPrice) && item.unitPrice !== unitPrice,
         product: snap?.product || {
           id: item.productId,
           name: item.name || 'Produto',
@@ -158,11 +226,11 @@
 
   function publicCart() {
     const items = getCartItems();
-    const total = items.reduce((sum, item) => sum + item.subtotal, 0);
+    const total = items.reduce((sum, item) => sum + Math.round(item.subtotal * 100), 0) / 100;
     return { items, count: items.reduce((sum, item) => sum + item.quantity, 0), total, subtotal: total };
   }
 
-  function addItem(productId, quantity) {
+  function addItem(productId, quantity, extras) {
     if (!isValidId(productId)) return { ok: false, reason: 'invalid-product' };
     if (!isValidQty(quantity)) return { ok: false, reason: 'invalid-quantity' };
     const Catalog = catalog();
@@ -170,14 +238,20 @@
     if (Catalog?.isUsableProduct && snap?.product && !Catalog.isUsableProduct(snap.product)) {
       return { ok: false, reason: 'invalid-product' };
     }
+    const options = cleanOptions(extras?.options);
+    const note = cleanNote(extras?.note);
+    const lineKey = lineKeyOf(productId, options, note);
+    const unitWithExtras = Number.isFinite(snap?.unitPrice)
+      ? Math.round(snap.unitPrice * 100 + extrasCents(options)) / 100
+      : null;
     const cart = loadCart();
-    const existing = cart.items.find((item) => item.productId === productId);
+    const existing = cart.items.find((item) => item.lineKey === lineKey);
     if (existing) {
       existing.quantity += quantity;
       if (snap) {
         existing.name = snap.name;
         existing.image = snap.image;
-        existing.unitPrice = snap.unitPrice;
+        existing.unitPrice = unitWithExtras;
       }
     } else {
       cart.items.push({
@@ -185,7 +259,10 @@
         quantity,
         name: snap?.name || null,
         image: snap?.image || null,
-        unitPrice: snap?.unitPrice ?? null,
+        unitPrice: unitWithExtras,
+        options,
+        note,
+        lineKey,
       });
     }
     persist(cart);
@@ -195,7 +272,7 @@
   function updateItem(productId, quantity) {
     if (!isValidQty(quantity)) return { ok: false, reason: 'invalid-quantity' };
     const cart = loadCart();
-    const existing = cart.items.find((item) => item.productId === productId);
+    const existing = cart.items.find((item) => String(item.lineKey) === String(productId));
     if (!existing) return { ok: false, reason: 'item-not-found' };
     existing.quantity = quantity;
     persist(cart);
@@ -204,7 +281,7 @@
 
   function removeItem(productId) {
     const cart = loadCart();
-    cart.items = cart.items.filter((item) => item.productId !== productId);
+    cart.items = cart.items.filter((item) => String(item.lineKey) !== String(productId));
     persist(cart);
     return { ok: true, cart: publicCart() };
   }

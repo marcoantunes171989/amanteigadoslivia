@@ -161,8 +161,8 @@ test('admin header user mount and dialog close contract exist', () => {
   assert.match(css, /\.dialog-close\s*\{/);
   assert.match(css, /width:\s*44px/);
   assert.match(css, /--bordo:\s*#7A3E48/);
-  assert.match(css, /--serif:\s*"Fraunces"/);
-  assert.match(css, /--sans:\s*"Inter"/);
+  assert.match(css, /--serif:\s*var\(--font-sans/);
+  assert.match(css, /--sans:\s*var\(--font-sans/);
   assert.match(js, /'aria-haspopup': 'menu'/);
   assert.match(js, /id: 'adminUserTrigger'/);
   assert.match(js, /id: 'adminUserMenu'/);
@@ -389,7 +389,7 @@ test('sidebar grupos: cada grupo mantém os mesmos itens e rotas (data-view) de 
     conteudo: ['branding', 'homeContent', 'encomendasContent', 'festasContent', 'personalizadosContent'],
     operacao: ['sales', 'requests'],
     analise: ['reports'],
-    gestao: ['publications', 'audit', 'users'],
+    gestao: ['publications', 'audit', 'users', 'empresas'],
   });
 });
 
@@ -448,19 +448,24 @@ test('sidebar accordion: rail recolhido mostra todos os itens e oculta cabeçalh
   assert.match(navCss, /\.admin-shell\.is-collapsed \.nav-group-panel \{ grid-template-rows: 1fr; visibility: visible; \}/);
 });
 
-test('sidebar gestão: grupo nasce oculto no HTML (fail closed, sem flash) e é o único com hidden', () => {
+test('sidebar super-only: Conteúdo, Análise e Gestão nascem ocultos (fail closed, sem flash)', () => {
+  assert.match(navMarkup, /<div class="nav-group hidden" data-nav-group="conteudo">/);
+  assert.match(navMarkup, /<div class="nav-group hidden" data-nav-group="analise">/);
   assert.match(navMarkup, /<div class="nav-group hidden" data-nav-group="gestao">/);
-  assert.equal(navMarkup.match(/class="nav-group hidden"/g).length, 1);
-  assert.equal(navMarkup.match(/class="nav-group"/g).length, 4);
+  assert.equal(navMarkup.match(/class="nav-group hidden"/g).length, 3);
+  assert.equal(navMarkup.match(/class="nav-group"/g).length, 2);
+  assert.match(navMarkup, /data-view="requests"[^>]*data-requires-super="true"|data-requires-super="true"[^>]*data-view="requests"/);
 });
 
-test('sidebar gestão: admin.js libera o grupo só via canAccessGestao(session), sem opacity', () => {
-  assert.match(navJs, /classList\.toggle\('hidden', !canAccessGestao\(session\)\)/);
+test('sidebar ACL: admin.js libera grupos/itens via canAccessNavGroup/canAccessView, sem opacity', () => {
+  assert.match(navJs, /canAccessNavGroup\(name, session\)/);
+  assert.match(navJs, /canAccessView\(view, session\)/);
   assert.doesNotMatch(navJs, /gestao[\s\S]{0,120}opacity/);
 });
 
 test('sidebar gestão: boot só exibe o app depois de carregar a sessão real', () => {
-  assert.match(navJs, /const sessao = await request\('\/api\/admin\/sessao'\);\s*applySessaoPayload\(sessao\);\s*await showApp\(\);/);
+  // A marca do estabelecimento pode carregar em paralelo, mas o app só aparece depois da sessão real.
+  assert.match(navJs, /const sessao = await request\('\/api\/admin\/sessao'\);\s*(?:await empresaPronta;\s*)?applySessaoPayload\(sessao\);\s*await showApp\(\);/);
 });
 
 test('sidebar gestão: setView resolve a view antes de ativá-la (acesso programático cai no Dashboard)', () => {

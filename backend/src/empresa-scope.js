@@ -71,15 +71,27 @@ export async function linkRecursoEmpresa(queryable, table, idColumn, idRecurso, 
 export async function assertRecursoEmpresa(queryable, table, idColumn, idRecurso, idEmpresa) {
   if (!idRecurso) return;
   if (!(await ensureEmpresaVinculosSupport(queryable))) return;
+  const expected = String(idEmpresa || EMPRESA_PADRAO_ID);
   const result = await queryable.query(
     `SELECT id_empresa FROM public.${table} WHERE ${idColumn} = $1 LIMIT 1`,
     [String(idRecurso)],
   );
   const row = result.rows[0];
   if (!row) {
+    // Venda órfã (sem linha em tab_venda_empresa): associa à empresa da sessão e libera.
+    if (table === 'tab_venda_empresa' && idColumn === 'id_venda') {
+      const exists = await queryable.query(
+        `SELECT 1 AS ok FROM app.tab_venda WHERE id_venda = $1 LIMIT 1`,
+        [String(idRecurso)],
+      ).catch(() => ({ rows: [] }));
+      if (exists.rows[0]) {
+        await linkRecursoEmpresa(queryable, table, idColumn, idRecurso, expected);
+        return;
+      }
+    }
     throw new AdminError(404, 'not_found', 'Recurso não vinculado a nenhuma empresa.');
   }
-  if (String(row.id_empresa) !== String(idEmpresa || EMPRESA_PADRAO_ID)) {
+  if (String(row.id_empresa) !== expected) {
     throw new AdminError(403, 'forbidden', 'Recurso pertence a outra empresa.');
   }
 }

@@ -3,9 +3,10 @@ import {
   DATA_LOAD_ERROR_MESSAGE,
   DIALOG_CLOSE_LABEL,
   PROD_PUBLISH_CONFIRMATION,
-  ambienteLabel,
   canAccessGestao,
+  canAccessNavGroup,
   canAccessReportTab,
+  canAccessView,
   canEnableProductionUpdateButton,
   creatablePerfisFor,
   decideSessionErrorAction,
@@ -26,6 +27,14 @@ import {
   saleStatusLabel,
   sessionDisplayName,
   shouldCloseDialogOnBackdrop,
+  shouldRunLiveOpsPoll,
+  vendasLiveSignature,
+  solicitacoesLiveSignature,
+  newVendaIds,
+  LIVE_OPS_POLL_MS,
+  productFormUsesEmbalagens,
+  rememberProductFormLayout,
+  clearProductFormLayout,
 } from './admin-session-ui.js';
 import {
   DASHBOARD_CUSTOM_ID,
@@ -55,6 +64,12 @@ import {
   createViewNavigator,
   isFormField,
 } from './admin-view-cache.js';
+import {
+  IMAGE_FILE_ACCEPT,
+  MAX_IMAGE_BYTES,
+  isAcceptedImageFile,
+  optimizeImageFile,
+} from './admin-image-optimize.js';
 
   const loginView = document.getElementById('loginView');
   const appView = document.getElementById('appView');
@@ -90,7 +105,7 @@ import {
     overview: ['Painel', 'Dashboard', 'Indicadores e desempenho da operação.'],
     categories: ['Catálogo', 'Categorias', 'Organize as categorias ativas do cardápio.'],
     products: ['Catálogo', 'Produtos', 'Gerencie nomes, preços, imagens e disponibilidade.'],
-    branding: ['Conteúdo', 'Branding', 'Cores, logo, nome e WhatsApp do estabelecimento.'],
+    branding: ['Conteúdo', 'Meu estabelecimento', 'Dados, contato, endereço, entrega, pagamento e aparência da loja.'],
     homeContent: ['Conteúdo', 'Página Inicial', 'Hero, destaques e chamadas da home.'],
     encomendasContent: ['Conteúdo', 'Encomendas', 'Chamada, galeria e textos da seção.'],
     festasContent: ['Conteúdo', 'Festas', 'Aniversário, presente, celebrações, eventos e lembranças.'],
@@ -101,7 +116,7 @@ import {
     publications: ['Gestão', 'Publicações', 'Controle a validação e a promoção das versões homologadas para produção.'],
     audit: ['Gestão', 'Auditoria', 'Consulte o histórico de ações administrativas.'],
     users: ['Gestão', 'Usuários', 'Gerencie acessos do painel.'],
-    empresas: ['Gestão', 'Empresas', 'Cadastre estabelecimentos, URL, cores e tipografia.'],
+    empresas: ['Gestão', 'Empresas', 'Cadastre estabelecimentos, URL de acesso e cores.'],
   };
 
   // Última requisição de Dashboard vence: respostas antigas são descartadas (ver createLatestGate).
@@ -117,6 +132,7 @@ import {
     empresa: { empresa: null, tema: null, empresas: [] },
     loginEmpresaSlug: '',
     loginEmpresa: null,
+    loginTema: null,
     usuarios: [],
     auditoria: [],
     publicacoes: null,
@@ -199,14 +215,17 @@ import {
     }, [svgIcon('M6 6l12 12M18 6 6 18')]);
   }
 
-  function dialogFrame({ eyebrow, title, description, children, cancelLabel = 'Cancelar', submitLabel = 'Salvar', onClose, size = 'medium' }) {
+  function dialogFrame({ eyebrow, title, description, children, cancelLabel = 'Cancelar', submitLabel = 'Salvar', onClose, size = 'medium', badge = null }) {
     const close = onClose || (() => formDialog.close());
     formDialog.className = `admin-dialog is-${size}`;
     return el('div', { className: 'dialog-body' }, [
       el('header', { className: 'dialog-header' }, [
         el('div', { className: 'dialog-heading' }, [
           eyebrow ? el('p', { className: 'eyebrow', text: eyebrow }) : null,
-          el('h2', { text: title }),
+          el('div', { className: 'dialog-title-line' }, [
+            el('h2', { text: title }),
+            badge,
+          ]),
           description ? el('p', { className: 'dialog-description', text: description }) : null,
         ]),
         closeIconBtn(close),
@@ -389,9 +408,29 @@ import {
     return el('div', { className: 'thumb placeholder', text: 'Sem imagem' });
   }
 
+  // Leituras (GET) idênticas em andamento compartilham a mesma resposta:
+  // duas telas pedindo o catálogo ao mesmo tempo viram uma só chamada ao servidor.
+  const inflightGets = new Map();
+
   async function request(url, options = {}) {
     // Qualquer escrita torna os dados em memória vencidos: a próxima entrada na tela revalida em background.
     if (options.method && options.method !== 'GET') viewCache.invalidateAll();
+    const isRead = (!options.method || options.method === 'GET') && !options.body;
+    if (!isRead) {
+      // Leitura iniciada antes da escrita pode trazer dado antigo: não reaproveitar depois dela.
+      inflightGets.clear();
+      return sendRequest(url, options);
+    }
+    const pending = inflightGets.get(url);
+    if (pending) return pending;
+    const promise = sendRequest(url, options).finally(() => {
+      if (inflightGets.get(url) === promise) inflightGets.delete(url);
+    });
+    inflightGets.set(url, promise);
+    return promise;
+  }
+
+  async function sendRequest(url, options = {}) {
     const response = await fetch(url, {
       credentials: 'same-origin',
       cache: 'no-store',
@@ -431,17 +470,64 @@ import {
     document.getElementById('dataErrorBanner')?.classList.remove('hidden');
   }
 
+  function establishmentDisplayName() {
+    const tema = state.empresa?.tema || state.loginTema;
+    const empresa = state.empresa?.empresa || state.loginEmpresa;
+    return String(
+      tema?.nome_exibicao
+      || empresa?.nome_fantasia
+      || 'Painel Administrativo',
+    ).trim() || 'Painel Administrativo';
+  }
+
+  // Logo só aparece quando houver imagem cadastrada e carregada; nunca há logo padrão no projeto.
+  function bindAdminLogo(img) {
+    if (img.dataset.logoBound === '1') return;
+    img.dataset.logoBound = '1';
+    img.addEventListener('load', () => { img.hidden = false; });
+    img.addEventListener('error', () => { img.hidden = true; });
+  }
+
+  function renderSidebarBrand() {
+    const nome = establishmentDisplayName();
+    const tema = state.empresa?.tema || state.loginTema;
+    const logo = absoluteAssetUrl(tema?.logo_topo_url || tema?.logo_favicon_url);
+    const nameEl = document.getElementById('sidebarEmpresaNome');
+    const logoEl = document.getElementById('sidebarLogo');
+    if (nameEl) nameEl.textContent = nome;
+    if (logoEl) {
+      bindAdminLogo(logoEl);
+      if (logo) {
+        if (logoEl.getAttribute('src') !== logo) logoEl.src = logo;
+      } else {
+        logoEl.removeAttribute('src');
+        logoEl.hidden = true;
+      }
+      logoEl.alt = nome;
+    }
+  }
+
   function applySessionChrome() {
     const session = currentSession();
-    // Gestão só aparece para SUPER_ADMIN confirmado. O padrão no HTML já é oculto, então não há flash.
-    document.querySelector('.nav-group[data-nav-group="gestao"]')?.classList.toggle('hidden', !canAccessGestao(session));
+    // Menu lateral: Gerente/Administrador veem Dashboard + Catálogo + Operação(Vendas).
+    // Conteúdo, Análise, Gestão e Solicitações ficam só para SUPER_ADMIN (HTML já nasce oculto).
+    document.querySelectorAll('.nav-group[data-nav-group]').forEach((group) => {
+      const name = group.dataset.navGroup;
+      group.classList.toggle('hidden', !canAccessNavGroup(name, session));
+    });
+    document.querySelectorAll('.nav-btn[data-requires-super="true"]').forEach((button) => {
+      const view = button.dataset.view;
+      button.classList.toggle('hidden', !canAccessView(view, session));
+    });
     state.view = resolveAllowedView(state.view, session);
     state.reportTab = resolveAllowedReportTab(state.reportTab, session);
+    renderSidebarBrand();
     renderAdminUser();
   }
 
   async function logout() {
     closeUserSheet();
+    clearProductFormLayout(window.localStorage);
     try { await request('/api/admin/logout', { method: 'POST' }); } catch { /* still return */ }
     showLogin();
   }
@@ -578,7 +664,73 @@ import {
     closeUserSheet();
     // Render imediato a partir do cache (ou esqueleto no 1º acesso); a revalidação não bloqueia o clique.
     enterView(view);
+    syncLiveOpsWatch();
   }
+
+  // ---- Live ops: Vendas/Solicitações atualizam com a tela aberta (sem F5) ----
+  let liveOpsTimer = null;
+  let liveOpsInFlight = false;
+
+  function stopLiveOpsWatch() {
+    if (liveOpsTimer) {
+      clearInterval(liveOpsTimer);
+      liveOpsTimer = null;
+    }
+  }
+
+  function syncLiveOpsWatch() {
+    stopLiveOpsWatch();
+    if (!shouldRunLiveOpsPoll({ view: state.view, documentHidden: document.hidden })) return;
+    liveOpsTimer = setInterval(() => {
+      softRefreshLiveOps().catch(() => {});
+    }, LIVE_OPS_POLL_MS);
+  }
+
+  async function softRefreshLiveOps() {
+    if (liveOpsInFlight) return;
+    if (!shouldRunLiveOpsPoll({ view: state.view, documentHidden: document.hidden })) return;
+    liveOpsInFlight = true;
+    try {
+      if (state.view === 'sales') {
+        const previous = state.vendas || [];
+        const before = vendasLiveSignature(previous);
+        const payload = await request(
+          `/api/admin/vendas?periodo=${encodeURIComponent(state.salesPeriod)}&status=${encodeURIComponent(state.salesStatus)}`,
+        );
+        if (state.view !== 'sales') return;
+        const next = payload.vendas || [];
+        state.vendas = next;
+        viewCache.mark('sales', cacheKeyOf('sales'));
+        if (vendasLiveSignature(next) !== before) {
+          const novos = newVendaIds(previous, next);
+          paintView('sales');
+          if (novos.length) {
+            const first = next.find((item) => String(item.id_venda) === novos[0]);
+            const label = first?.numero_pedido != null ? `Pedido ${first.numero_pedido}` : 'Novo pedido';
+            toast(`${label} recebido.`);
+          }
+        }
+        return;
+      }
+      if (state.view === 'requests') {
+        const before = solicitacoesLiveSignature(state.solicitacoes);
+        const payload = await request('/api/admin/solicitacoes');
+        if (state.view !== 'requests') return;
+        const next = payload.solicitacoes || [];
+        state.solicitacoes = next;
+        viewCache.mark('requests', cacheKeyOf('requests'));
+        if (solicitacoesLiveSignature(next) !== before) paintView('requests');
+      }
+    } finally {
+      liveOpsInFlight = false;
+    }
+  }
+
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) return;
+    syncLiveOpsWatch();
+    softRefreshLiveOps().catch(() => {});
+  });
 
   function badge(active) {
     return el('span', { className: active ? 'badge badge-ok' : 'badge badge-off', text: active ? 'Ativo' : 'Inativo' });
@@ -815,6 +967,7 @@ import {
     if (payload.empresa?.id_empresa && state.sessao) {
       state.sessao.id_empresa = payload.empresa.id_empresa;
     }
+    renderSidebarBrand();
     return true;
   }
 
@@ -949,6 +1102,8 @@ import {
 
   // Logout/401: nada de dados administrativos em memória para a próxima sessão.
   function clearAdminData() {
+    prefetchToken += 1; // interrompe a pré-carga da sessão anterior
+    inflightGets.clear();
     viewCache.clear();
     viewDirty.clearAll();
     state.catalog = { resumo: {}, categorias: [], produtos: [] };
@@ -1264,55 +1419,107 @@ import {
     ]);
   }
 
+  /** Preço do produto: com promoção mostra o preço normal riscado e o promocional em destaque. */
+  function productPrice(product) {
+    if (!product.preco_normal) return el('span', { className: 'muted', text: '—' });
+    if (product.promocao_ativa && product.preco_promocional) {
+      return el('span', { className: 'price-line' }, [
+        el('s', { className: 'muted', text: `R$ ${product.preco_normal}` }),
+        el('b', { text: ` R$ ${product.preco_promocional}` }),
+      ]);
+    }
+    return el('span', { className: 'price-line' }, [el('b', { text: `R$ ${product.preco_normal}` })]);
+  }
+
   function filteredProducts() {
     const query = state.productQuery.trim().toLowerCase();
     return (state.catalog.produtos || []).filter((product) => {
       if (state.productFilter === 'ativos' && !product.ativo) return false;
       if (state.productFilter === 'inativos' && product.ativo) return false;
       if (state.productFilter === 'destaques' && !product.destaque) return false;
-      if (query && !String(product.nome_produto || '').toLowerCase().includes(query)) return false;
+      if (query && !productSearchText(product).includes(query)) return false;
       return true;
     });
   }
 
-  function renderProducts() {
+  function applyProductQuery(value) {
+    state.productQuery = String(value ?? '');
+    const host = document.getElementById('productResults');
+    if (host) paintProductResults(host);
+    else renderProducts();
+  }
+
+  function paintProductResults(host) {
     const rows = filteredProducts();
+    host.replaceChildren(
+      rows.length ? el('table', {}, [
+        el('thead', {}, [el('tr', {}, ['Imagem', 'Produto', 'Categoria', 'Preço', 'Status', 'Ações'].map((h) => el('th', { text: h })))]),
+        el('tbody', {}, rows.map((product) => el('tr', {}, [
+          el('td', {}, [thumb(product.url_imagem_principal, product.nome_produto)]),
+          el('td', { text: product.nome_produto }),
+          el('td', { text: product.nome_categoria || '—' }),
+          el('td', {}, [productPrice(product)]),
+          el('td', {}, [badge(product.ativo)]),
+          el('td', {}, [productActions(product)]),
+        ]))),
+      ]) : emptyState('Nenhum produto encontrado.'),
+      rows.length ? el('div', { className: 'product-cards' }, rows.map((product) => el('article', { className: 'mobile-card mobile-card--product' }, [
+        el('div', { className: 'mc-row' }, [
+          thumb(product.url_imagem_principal, product.nome_produto),
+          el('div', { className: 'mc-main' }, [
+            el('strong', { text: product.nome_produto }),
+            el('span', { className: 'muted', text: product.nome_categoria || '—' }),
+            productPrice(product),
+          ]),
+          badge(product.ativo),
+        ]),
+        productActions(product),
+      ]))) : null,
+    );
+  }
+
+  function renderProducts() {
+    const results = el('div', { className: 'table-wrap', id: 'productResults' });
+    const search = el('input', {
+      id: 'productSearch',
+      className: 'search-input',
+      type: 'search',
+      placeholder: 'Buscar por nome ou descrição',
+      value: state.productQuery,
+      autocomplete: 'off',
+      onInput: (event) => applyProductQuery(event.target.value),
+      onSearch: (event) => applyProductQuery(event.target.value),
+    });
     views.products.replaceChildren(
       pageHeading('products', [
         createBtn('+ Novo produto', () => openProductForm()),
       ]),
       el('div', { className: 'toolbar' }, [
-        el('input', { className: 'search-input', type: 'search', placeholder: 'Buscar por nome', value: state.productQuery, onInput: (event) => { state.productQuery = event.target.value; renderProducts(); } }),
+        search,
         el('div', { className: 'filters' }, ['todos', 'ativos', 'inativos', 'destaques'].map((filter) => (
           el('button', { className: `chip${state.productFilter === filter ? ' is-active' : ''}`, type: 'button', text: filter[0].toUpperCase() + filter.slice(1), onClick: () => { state.productFilter = filter; renderProducts(); } })
         ))),
       ]),
-      el('div', { className: 'table-wrap' }, [
-        rows.length ? el('table', {}, [
-          el('thead', {}, [el('tr', {}, ['Imagem', 'Produto', 'Categoria', 'Preço', 'Status', 'Ações'].map((h) => el('th', { text: h })))]),
-          el('tbody', {}, rows.map((product) => el('tr', {}, [
-            el('td', {}, [thumb(product.url_imagem_principal, product.nome_produto)]),
-            el('td', { text: product.nome_produto }),
-            el('td', { text: product.nome_categoria || '—' }),
-            el('td', { text: product.preco_normal ? `R$ ${product.preco_normal}` : '—' }),
-            el('td', {}, [badge(product.ativo)]),
-            el('td', {}, [productActions(product)]),
-          ]))),
-        ]) : emptyState('Nenhum produto encontrado.'),
-        rows.length ? el('div', { className: 'product-cards' }, rows.map((product) => el('article', { className: 'mobile-card' }, [
-          el('strong', { text: product.nome_produto }),
-          el('span', { className: 'muted', text: product.nome_categoria || '—' }),
-          el('span', { text: product.preco_normal ? `R$ ${product.preco_normal}` : '—' }),
-          badge(product.ativo),
-          productActions(product),
-        ]))) : null,
-      ]),
+      results,
     );
+    paintProductResults(results);
+  }
+
+  function productSearchText(product) {
+    return [
+      product?.nome_produto,
+      product?.descricao_produto,
+      product?.slug_produto,
+      product?.nome_categoria,
+      product?.preco_normal,
+      product?.preco_promocional,
+    ].join(' ').toLowerCase();
   }
 
   function productActions(product) {
-    return el('div', { className: 'actions' }, [
+    return el('div', { className: 'actions product-actions' }, [
       editBtn(() => openProductForm(product)),
+      el('button', { className: 'btn btn-ghost btn-small', type: 'button', text: 'Histórico', onClick: () => openProductHistory(product) }),
       el('button', { className: 'btn btn-ghost btn-small', type: 'button', text: product.ativo ? 'Desativar' : 'Ativar', onClick: () => mutate('produto', product.ativo ? 'desativar' : 'ativar', product.id_produto) }),
     ]);
   }
@@ -1401,12 +1608,13 @@ import {
 
       target.replaceChildren(
         pageHeading('branding'),
-        el('div', { className: 'content-admin-grid' }, [
-          switcher,
-          empresaTemaEditor(tema),
-          brandingEditor('logo_topo_url', 'Logo do topo (conteúdo legado)', configValue('logo_topo_url') || tema.logo_topo_url, true, 'round'),
-          brandingEditor('logo_rodape_url', 'Logo do rodapé (conteúdo legado)', configValue('logo_rodape_url'), true, 'wide'),
-          brandingEditor('whatsapp_telefone', 'WhatsApp (conteúdo legado)', configValue('whatsapp_telefone') || tema.whatsapp_telefone, false),
+        switcher,
+        empresaTemaEditor(tema),
+        el('details', { className: 'est-advanced' }, [
+          el('summary', { text: 'Avançado: logo do rodapé do site (conteúdo legado)' }),
+          el('div', { className: 'content-admin-grid' }, [
+            brandingEditor('logo_rodape_url', 'Logo do rodapé (conteúdo legado)', configValue('logo_rodape_url'), true, 'wide'),
+          ]),
         ]),
       );
       return;
@@ -1515,15 +1723,18 @@ import {
         value ? el('img', { src: value, alt: label }) : el('span', { className: 'muted', text: 'Sem imagem' }),
       ]) : null,
       field(chave, isImage ? 'URL da imagem' : 'Telefone com DDI', el('input', { id: chave, name: chave, value: value || '', type: 'text' })),
-      isImage ? el('input', { type: 'file', accept: 'image/jpeg,image/png,image/webp', onChange: async (event) => {
+      isImage ? el('input', { type: 'file', accept: IMAGE_FILE_ACCEPT, onChange: async (event) => {
         const file = event.target.files?.[0];
         if (!file) return;
-        state.pendingFile = file;
         try {
+          const optimized = await optimizeImageFile(file);
+          state.pendingFile = optimized.file;
           const url = await uploadSelectedImage(chave === 'logo_topo_url' || chave === 'logo_rodape_url' ? 'site/branding' : 'site');
           state.pendingFile = null;
           await saveConfig(chave, url);
+          if (optimized.optimized) toast('Imagem redimensionada automaticamente (máx. 2 MB).');
         } catch (error) {
+          state.pendingFile = null;
           toast(error.message || 'Falha no upload.', false);
         }
       } }) : null,
@@ -1533,106 +1744,539 @@ import {
     ]);
   }
 
-  function empresaTemaEditor(tema = {}) {
-    const colorField = (id, label, value) => field(id, label, el('input', {
-      id,
-      type: 'text',
-      value: value || '',
-      placeholder: '#800020',
-      maxlength: '7',
-    }));
-    return el('article', { className: 'card content-admin-card' }, [
-      el('strong', { text: 'Identidade do estabelecimento (SaaS)' }),
-      el('p', { className: 'muted', text: 'Altera cores, logo e WhatsApp do fluxo de pedido sem mudar a estrutura.' }),
-      el('div', { className: `brand-preview-shell is-round` }, [
-        tema.logo_topo_url
-          ? el('img', { src: tema.logo_topo_url, alt: tema.nome_exibicao || 'Logo' })
-          : el('span', { className: 'muted', text: 'Sem logo' }),
+  const TEMA_DIAS = [
+    ['seg', 'Segunda'], ['ter', 'Terça'], ['qua', 'Quarta'], ['qui', 'Quinta'],
+    ['sex', 'Sexta'], ['sab', 'Sábado'], ['dom', 'Domingo'],
+  ];
+
+  /** Segmentos vêm do registro de layouts da loja (storefront-layouts.js). */
+  function temaSegmentoOptions() {
+    const list = window.AmanteigadosLayouts?.list?.() || [{ id: 'padrao', label: 'Padrão (sem segmento)' }];
+    return list.map((item) => [item.id === 'padrao' ? '' : item.id, item.label]);
+  }
+
+  function temaHorarioEditor(horario) {
+    const data = horario && typeof horario === 'object' ? horario : {};
+    const rows = TEMA_DIAS.map(([dia, label]) => {
+      const first = Array.isArray(data[dia]) ? data[dia][0] : null;
+      return el('div', { className: 'tema-horario__row' }, [
+        el('label', { className: 'status-toggle' }, [
+          el('input', { type: 'checkbox', id: `tema_h_${dia}_on`, checked: Boolean(first) }),
+          el('span', { text: label }),
+        ]),
+        el('input', { type: 'time', id: `tema_h_${dia}_abre`, value: first?.abre || '09:00', 'aria-label': `${label}: abre` }),
+        el('span', { className: 'muted', text: 'às' }),
+        el('input', { type: 'time', id: `tema_h_${dia}_fecha`, value: first?.fecha || '18:00', 'aria-label': `${label}: fecha` }),
+      ]);
+    });
+    return el('div', { className: 'tema-horario' }, rows);
+  }
+
+  function readTemaHorario() {
+    const out = {};
+    TEMA_DIAS.forEach(([dia]) => {
+      const on = document.getElementById(`tema_h_${dia}_on`)?.checked;
+      const abre = document.getElementById(`tema_h_${dia}_abre`)?.value || '';
+      const fecha = document.getElementById(`tema_h_${dia}_fecha`)?.value || '';
+      out[dia] = on && abre && fecha ? [{ abre, fecha }] : [];
+    });
+    return out;
+  }
+
+  /* =========================================================
+     Meu estabelecimento: tudo que o cliente pode preencher e alterar (identidade, aparência,
+     contato, endereço, atendimento, entrega, pagamento e dados internos), em seções navegáveis.
+     ========================================================= */
+  const EST_SECTIONS = [
+    ['est-identidade', 'Identidade'],
+    ['est-aparencia', 'Aparência'],
+    ['est-contato', 'Contato e redes'],
+    ['est-endereco', 'Endereço'],
+    ['est-atendimento', 'Atendimento'],
+    ['est-entrega', 'Entrega e pagamento'],
+    ['est-interno', 'Dados internos'],
+  ];
+  const EST_FORMAS_PAGAMENTO = [
+    ['pix', 'Pix'], ['dinheiro', 'Dinheiro'], ['credito', 'Cartão de crédito'], ['debito', 'Cartão de débito'],
+    ['vale_refeicao', 'Vale-refeição'], ['vale_alimentacao', 'Vale-alimentação'],
+  ];
+  const EST_UFS = ['AC', 'AL', 'AP', 'AM', 'BA', 'CE', 'DF', 'ES', 'GO', 'MA', 'MT', 'MS', 'MG', 'PA', 'PB', 'PR', 'PE', 'PI', 'RJ', 'RN', 'RS', 'RO', 'RR', 'SC', 'SP', 'SE', 'TO'];
+
+  function estHexToRgb(hex) {
+    const m = String(hex || '').trim().match(/^#?([0-9a-f]{6})$/i);
+    if (!m) return null;
+    return [0, 2, 4].map((i) => Number.parseInt(m[1].slice(i, i + 2), 16));
+  }
+
+  function estLuminance(hex) {
+    const rgb = estHexToRgb(hex);
+    if (!rgb) return null;
+    const [r, g, b] = rgb.map((v) => {
+      const c = v / 255;
+      return c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
+    });
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+  }
+
+  function estContrast(a, b) {
+    const la = estLuminance(a);
+    const lb = estLuminance(b);
+    if (la == null || lb == null) return null;
+    return (Math.max(la, lb) + 0.05) / (Math.min(la, lb) + 0.05);
+  }
+
+  function estCard(id, title, sub, children) {
+    return el('section', { className: 'card est-card', id }, [
+      el('div', { className: 'est-card__head' }, [
+        el('h3', { text: title }),
+        sub ? el('p', { className: 'est-card__sub', text: sub }) : null,
       ]),
-      field('tema_nome_exibicao', 'Nome exibido', el('input', {
-        id: 'tema_nome_exibicao',
-        type: 'text',
-        value: tema.nome_exibicao || '',
-      })),
-      colorField('tema_cor_primaria', 'Cor primária', tema.cor_primaria),
-      colorField('tema_cor_primaria_escura', 'Cor primária escura', tema.cor_primaria_escura),
-      colorField('tema_cor_fundo', 'Cor de fundo', tema.cor_fundo),
-      colorField('tema_cor_texto', 'Cor de texto', tema.cor_texto),
-      colorField('tema_cor_destaque', 'Cor de destaque', tema.cor_destaque),
-      field('tema_logo_topo_url', 'URL do logo', el('input', {
-        id: 'tema_logo_topo_url',
-        type: 'text',
-        value: tema.logo_topo_url || '',
-      })),
-      el('input', {
-        type: 'file',
-        accept: 'image/jpeg,image/png,image/webp',
-        onChange: async (event) => {
-          const file = event.target.files?.[0];
-          if (!file) return;
-          state.pendingFile = file;
-          try {
-            const url = await uploadSelectedImage('site/branding');
-            state.pendingFile = null;
-            const input = document.getElementById('tema_logo_topo_url');
-            if (input) input.value = url;
-          } catch (error) {
-            toast(error.message || 'Falha no upload.', false);
-          }
-        },
-      }),
-      field('tema_whatsapp_telefone', 'WhatsApp com DDI', el('input', {
-        id: 'tema_whatsapp_telefone',
-        type: 'text',
-        value: tema.whatsapp_telefone || '',
-      })),
-      field('tema_fonte_titulo', 'Fonte do título', el('input', {
-        id: 'tema_fonte_titulo',
-        type: 'text',
-        value: tema.fonte_titulo || 'Nunito',
-        placeholder: 'Nunito',
-      })),
-      field('tema_fonte_corpo', 'Fonte do corpo', el('input', {
-        id: 'tema_fonte_corpo',
-        type: 'text',
-        value: tema.fonte_corpo || 'Nunito',
-        placeholder: 'Nunito',
-      })),
-      el('button', {
-        className: 'btn btn-primary',
-        type: 'button',
-        text: 'Salvar identidade',
-        onClick: async () => {
-          try {
-            await request('/api/admin/empresa', {
-              method: 'POST',
-              body: JSON.stringify({
-                acao: 'salvar_tema',
-                dados: {
-                  nome_exibicao: document.getElementById('tema_nome_exibicao')?.value,
-                  nome_fantasia: document.getElementById('tema_nome_exibicao')?.value,
-                  cor_primaria: document.getElementById('tema_cor_primaria')?.value,
-                  cor_primaria_escura: document.getElementById('tema_cor_primaria_escura')?.value,
-                  cor_fundo: document.getElementById('tema_cor_fundo')?.value,
-                  cor_texto: document.getElementById('tema_cor_texto')?.value,
-                  cor_destaque: document.getElementById('tema_cor_destaque')?.value,
-                  logo_topo_url: document.getElementById('tema_logo_topo_url')?.value,
-                  logo_favicon_url: document.getElementById('tema_logo_topo_url')?.value,
-                  whatsapp_telefone: document.getElementById('tema_whatsapp_telefone')?.value,
-                  fonte_titulo: document.getElementById('tema_fonte_titulo')?.value,
-                  fonte_corpo: document.getElementById('tema_fonte_corpo')?.value,
-                },
-              }),
-            });
-            viewCache.invalidateAll();
-            toast('Identidade do estabelecimento salva.');
-            await refreshView();
-          } catch (error) {
-            toast(error.message || 'Não foi possível salvar o tema.', false);
-          }
-        },
-      }),
+      el('div', { className: 'form-grid' }, children),
     ]);
+  }
+
+  function estText(id, label, value, { full = false, maxlength, placeholder, type = 'text', inputMode, autocomplete, hint } = {}) {
+    const control = el('input', {
+      id,
+      name: id,
+      type,
+      value: value || '',
+      maxlength,
+      placeholder,
+      inputmode: inputMode,
+      autocomplete: autocomplete || 'off',
+    });
+    const wrap = field(id, label, control, full);
+    if (hint) wrap.appendChild(el('span', { className: 'hint', text: hint }));
+    return wrap;
+  }
+
+  function estToggle(id, label, checked, hint) {
+    return el('div', { className: 'est-toggle full' }, [
+      el('label', { className: 'status-toggle' }, [el('input', { type: 'checkbox', id, checked: Boolean(checked) }), el('span', { text: label })]),
+      hint ? el('span', { className: 'hint', text: hint }) : null,
+    ]);
+  }
+
+  function estMoney(value) {
+    return value != null && value !== '' ? String(value).replace('.', ',') : '';
+  }
+
+  function estMask(input, fn) {
+    input.addEventListener('input', () => {
+      const start = input.selectionStart;
+      const before = input.value;
+      input.value = fn(before);
+      if (document.activeElement === input && input.value.length === before.length) {
+        try { input.setSelectionRange(start, start); } catch { /* ignore */ }
+      }
+    });
+  }
+
+  const estMaskCep = (v) => { const d = String(v).replace(/\D/g, '').slice(0, 8); return d.length > 5 ? `${d.slice(0, 5)}-${d.slice(5)}` : d; };
+  const estMaskCnpj = (v) => {
+    const d = String(v).replace(/\D/g, '').slice(0, 14);
+    return d.replace(/^(\d{2})(\d)/, '$1.$2').replace(/^(\d{2})\.(\d{3})(\d)/, '$1.$2.$3').replace(/\.(\d{3})(\d)/, '.$1/$2').replace(/(\d{4})(\d)/, '$1-$2');
+  };
+  const estMaskPhone = (v) => {
+    const d = String(v).replace(/\D/g, '').slice(0, 11);
+    if (d.length <= 2) return d ? `(${d}` : '';
+    if (d.length <= 6) return `(${d.slice(0, 2)}) ${d.slice(2)}`;
+    return d.length <= 10 ? `(${d.slice(0, 2)}) ${d.slice(2, 6)}-${d.slice(6)}` : `(${d.slice(0, 2)}) ${d.slice(2, 7)}-${d.slice(7)}`;
+  };
+
+  /** Itens que ajudam o cliente da loja a completar o cadastro (mostrados no topo da tela). */
+  function estCompleteness(tema, empresa) {
+    const perfil = tema.perfil || {};
+    const end = perfil.endereco || {};
+    const ate = perfil.atendimento || {};
+    const horarios = Object.values(tema.horario_funcionamento || {}).some((lista) => Array.isArray(lista) && lista.length);
+    return [
+      ['est-identidade', 'Logo da loja', Boolean(tema.logo_topo_url)],
+      ['est-identidade', 'Descrição da loja', Boolean(perfil.descricao)],
+      ['est-contato', 'WhatsApp', Boolean(tema.whatsapp_telefone)],
+      ['est-contato', 'Telefone ou e-mail', Boolean(perfil.telefone || perfil.email)],
+      ['est-contato', 'Instagram', Boolean(perfil.instagram)],
+      ['est-endereco', 'Endereço', Boolean(end.logradouro && end.cidade)],
+      ['est-atendimento', 'Horário de funcionamento', horarios],
+      ['est-entrega', 'Taxa e tempo de entrega', ate.taxa_entrega != null || Boolean(ate.tempo_entrega)],
+      ['est-entrega', 'Formas de pagamento', (perfil.pagamento?.formas || []).length > 0],
+      ['est-atendimento', 'Nome da loja', Boolean(tema.nome_exibicao || empresa?.nome_fantasia)],
+    ];
+  }
+
+  function empresaTemaEditor(tema = {}) {
+    const empresa = state.empresa?.empresa || {};
+    const perfil = tema.perfil || {};
+    const end = perfil.endereco || {};
+    const ate = perfil.atendimento || {};
+    const pag = perfil.pagamento || {};
+    const interno = perfil.interno || {};
+
+    const root = el('div', { className: 'est' });
+    const dirtyNote = el('span', { className: 'est-savebar__note', id: 'estDirtyNote', text: 'Tudo salvo' });
+    const saveBtn = el('button', { className: 'btn btn-primary', type: 'button', id: 'estSaveBtn', text: 'Salvar alterações' });
+
+    /* ---- Resumo de preenchimento ---- */
+    const checks = estCompleteness(tema, empresa);
+    const done = checks.filter((item) => item[2]).length;
+    const missing = checks.filter((item) => !item[2]);
+    const percent = Math.round((done / checks.length) * 100);
+    const summary = el('section', { className: 'card est-summary' }, [
+      el('div', { className: 'est-summary__top' }, [
+        el('div', {}, [
+          el('h3', { text: 'Meu estabelecimento' }),
+          el('p', { className: 'est-card__sub', text: 'Mantenha os dados da sua loja completos e atualizados. O cliente vê estas informações no cardápio.' }),
+        ]),
+        el('strong', { className: 'est-summary__pct', text: `${percent}%` }),
+      ]),
+      el('div', { className: 'est-progress', role: 'progressbar', 'aria-valuemin': '0', 'aria-valuemax': '100', 'aria-valuenow': String(percent), 'aria-label': 'Cadastro preenchido' }, [
+        el('span', { style: `width:${percent}%` }),
+      ]),
+      missing.length
+        ? el('div', { className: 'est-missing' }, [
+          el('span', { className: 'est-missing__label', text: 'Falta preencher:' }),
+          ...missing.map(([section, label]) => el('button', { type: 'button', className: 'est-chip', text: label, onClick: () => estGo(section) })),
+        ])
+        : el('p', { className: 'est-ok', text: 'Cadastro completo. Bom trabalho!' }),
+      el('div', { className: 'est-link' }, [
+        el('span', { className: 'hint', text: 'Endereço da sua loja' }),
+        el('div', { className: 'est-link__row' }, [
+          el('code', { text: (() => { const href = empresaOpenHref(empresa); return /^https?:/i.test(href) ? href : `${window.location.origin}${href}`; })() }),
+          el('button', {
+            className: 'btn btn-ghost btn-small',
+            type: 'button',
+            text: 'Copiar',
+            onClick: async () => {
+              const href = empresaOpenHref(empresa);
+              const full = /^https?:/i.test(href) ? href : `${window.location.origin}${href}`;
+              try { await navigator.clipboard.writeText(full); toast('Link da loja copiado.'); } catch { toast('Não foi possível copiar. Selecione o link e copie.', false); }
+            },
+          }),
+          el('a', { className: 'btn btn-ghost btn-small', href: empresaOpenHref(empresa), target: '_blank', rel: 'noopener', text: 'Abrir loja' }),
+        ]),
+      ]),
+    ]);
+
+    /* ---- Navegação por seções ---- */
+    const nav = el('nav', { className: 'est-nav', 'aria-label': 'Seções do cadastro' }, EST_SECTIONS.map(([id, label]) => el('button', {
+      type: 'button',
+      className: 'est-nav__btn',
+      'data-est': id,
+      text: label,
+      onClick: () => estGo(id),
+    })));
+
+    /* ---- 1. Identidade ---- */
+    const logoPreview = el('div', { className: 'brand-preview-shell is-round', id: 'tema_logo_preview' }, [
+      tema.logo_topo_url ? el('img', { src: tema.logo_topo_url, alt: tema.nome_exibicao || 'Logo' }) : el('span', { className: 'muted', text: 'Sem logo' }),
+    ]);
+    const logoFile = el('input', {
+      type: 'file',
+      accept: IMAGE_FILE_ACCEPT,
+      'aria-label': 'Enviar logo',
+      onChange: async (event) => {
+        const file = event.target.files?.[0];
+        if (!file) return;
+        try {
+          const optimized = await optimizeImageFile(file);
+          state.pendingFile = optimized.file;
+          const url = await uploadSelectedImage('site/branding');
+          state.pendingFile = null;
+          const input = document.getElementById('tema_logo_topo_url');
+          if (input) input.value = url;
+          if (optimized.optimized) toast('Imagem redimensionada automaticamente (máx. 2 MB).');
+          // Salva a logo na hora: não depende de lembrar de clicar em "Salvar alterações".
+          await request('/api/admin/empresa', {
+            method: 'POST',
+            body: JSON.stringify({ acao: 'salvar_tema', dados: { logo_topo_url: url, logo_favicon_url: url } }),
+          });
+          viewCache.invalidateAll();
+          const preview = document.getElementById('tema_logo_preview');
+          if (preview) preview.replaceChildren(el('img', { src: url, alt: 'Logo' }));
+          toast('Logo salva. A loja já usa a nova imagem.');
+        } catch (error) {
+          state.pendingFile = null;
+          toast(error.message || 'Falha no upload.', false);
+        }
+      },
+    });
+    const identidade = estCard('est-identidade', 'Identidade', 'Nome, logo e a apresentação da sua loja.', [
+      el('div', { className: 'est-logo full' }, [
+        logoPreview,
+        el('div', { className: 'est-logo__side' }, [
+          el('strong', { text: 'Logo da loja' }),
+          el('span', { className: 'hint', text: 'JPEG, PNG ou WebP, até 2 MB. É enviada e salva na hora. Prefira imagem quadrada.' }),
+          logoFile,
+        ]),
+      ]),
+      estText('tema_logo_topo_url', 'Endereço da imagem da logo', tema.logo_topo_url, { full: true, hint: 'Preenchido automaticamente ao enviar a imagem.' }),
+      estText('tema_nome_exibicao', 'Nome da loja', tema.nome_exibicao, { full: true, maxlength: '120' }),
+      estText('perfil_slogan', 'Slogan (opcional)', perfil.slogan, { full: true, maxlength: '80', placeholder: 'Ex.: Hambúrguer artesanal na brasa' }),
+      field('perfil_descricao', 'Sobre a loja', el('textarea', {
+        id: 'perfil_descricao',
+        name: 'perfil_descricao',
+        rows: '4',
+        maxlength: '400',
+        placeholder: 'Conte em poucas palavras a história e o diferencial da sua loja.',
+        text: perfil.descricao || '',
+      }), true),
+    ]);
+
+    /* ---- 2. Aparência ---- */
+    const colorRow = (id, label, value) => {
+      const text = el('input', { id, name: id, type: 'text', value: value || '', placeholder: '#800020', maxlength: '7', autocomplete: 'off', 'aria-label': `${label} (código)` });
+      const picker = el('input', { type: 'color', className: 'est-color__picker', value: /^#[0-9a-f]{6}$/i.test(value || '') ? value : '#800020', 'aria-label': `${label} (seletor)` });
+      picker.addEventListener('input', () => { text.value = picker.value; text.dispatchEvent(new Event('input', { bubbles: true })); });
+      text.addEventListener('input', () => { if (/^#[0-9a-f]{6}$/i.test(text.value)) picker.value = text.value; });
+      return field(id, label, el('div', { className: 'est-color' }, [picker, text]));
+    };
+    const preview = el('div', { className: 'est-preview full', 'aria-label': 'Pré-visualização das cores' }, [
+      el('div', { className: 'est-preview__bar' }, [el('span', { className: 'est-preview__name', text: tema.nome_exibicao || 'Sua loja' })]),
+      el('div', { className: 'est-preview__body' }, [
+        el('strong', { className: 'est-preview__title', text: 'Produto de exemplo' }),
+        el('span', { className: 'est-preview__price', text: 'R$ 29,90' }),
+        el('button', { type: 'button', className: 'est-preview__btn', tabindex: '-1', text: 'Adicionar' }),
+      ]),
+      el('p', { className: 'est-preview__contrast', id: 'est_contrast', role: 'status' }),
+    ]);
+    const refreshPreview = () => {
+      const get = (id) => document.getElementById(id)?.value || '';
+      const bar = preview.querySelector('.est-preview__bar');
+      const body = preview.querySelector('.est-preview__body');
+      bar.style.background = get('tema_cor_primaria');
+      body.style.background = get('tema_cor_fundo');
+      body.style.color = get('tema_cor_texto');
+      const btn = preview.querySelector('.est-preview__btn');
+      btn.style.background = get('tema_cor_primaria');
+      btn.style.borderColor = get('tema_cor_destaque');
+      const name = get('tema_nome_exibicao');
+      preview.querySelector('.est-preview__name').textContent = name || 'Sua loja';
+      const buttonRatio = estContrast(get('tema_cor_primaria'), '#ffffff');
+      const textRatio = estContrast(get('tema_cor_texto'), get('tema_cor_fundo'));
+      const note = preview.querySelector('#est_contrast');
+      if (buttonRatio == null || textRatio == null) { note.textContent = 'Use cores no formato #RRGGBB.'; note.className = 'est-preview__contrast is-warn'; return; }
+      const problems = [];
+      if (buttonRatio < 4.5) problems.push(`texto branco sobre a cor primária (${buttonRatio.toFixed(1)}:1)`);
+      if (textRatio < 4.5) problems.push(`texto sobre o fundo (${textRatio.toFixed(1)}:1)`);
+      note.textContent = problems.length
+        ? `Contraste baixo: ${problems.join(' e ')}. A loja escurece a cor automaticamente para manter a leitura, mas prefira cores mais fortes.`
+        : `Leitura clara: contraste ${Math.min(buttonRatio, textRatio).toFixed(1)}:1 ou melhor.`;
+      note.className = problems.length ? 'est-preview__contrast is-warn' : 'est-preview__contrast is-ok';
+    };
+    const aparencia = estCard('est-aparencia', 'Aparência do cardápio', 'Cores, segmento e como os produtos aparecem para o cliente.', [
+      colorRow('tema_cor_primaria', 'Cor primária', tema.cor_primaria),
+      colorRow('tema_cor_primaria_escura', 'Cor primária escura', tema.cor_primaria_escura),
+      colorRow('tema_cor_fundo', 'Cor de fundo', tema.cor_fundo),
+      colorRow('tema_cor_texto', 'Cor do texto', tema.cor_texto),
+      colorRow('tema_cor_destaque', 'Cor de destaque', tema.cor_destaque),
+      preview,
+      field('tema_segmento', 'Segmento (define o layout)', el('select', { id: 'tema_segmento' }, temaSegmentoOptions().map(([value, text]) => el('option', { value, text, selected: (tema.segmento || '') === value })))),
+      field('tema_layout_cardapio', 'Formato dos produtos', el('select', { id: 'tema_layout_cardapio' }, [
+        ['', 'Automático (padrão do segmento)'],
+        ['lista', 'Lista (foto, descrição e preço)'],
+        ['galeria', 'Galeria (2 colunas, foto grande)'],
+        ['grade', 'Carrossel de cards'],
+      ].map(([value, text]) => el('option', { value, text, selected: (tema.layout_cardapio || '') === value })))),
+      estToggle('tema_mostrar_descricao', 'Mostrar descrição do produto', tema.mostrar_descricao !== false),
+      estToggle('tema_mostrar_selo', 'Mostrar selo de desconto e destaque', tema.mostrar_selo !== false),
+      estText('tema_banner_texto', 'Faixa de ofertas (opcional)', tema.banner_texto, { full: true, maxlength: '80', placeholder: 'Vazio = "Até X% off" automático' }),
+    ]);
+
+    /* ---- 3. Contato e redes ---- */
+    const wa = estText('tema_whatsapp_telefone', 'WhatsApp com DDI', tema.whatsapp_telefone, { inputMode: 'numeric', placeholder: '5511999998888', hint: 'Número que recebe os pedidos. Ex.: 55 + DDD + número.' });
+    const tel = estText('perfil_telefone', 'Telefone fixo ou outro contato', perfil.telefone ? estMaskPhone(perfil.telefone) : '', { inputMode: 'tel', placeholder: '(11) 3333-4444' });
+    estMask(tel.querySelector('input'), estMaskPhone);
+    const contato = estCard('est-contato', 'Contato e redes sociais', 'Como o cliente fala com você e acompanha sua loja.', [
+      wa,
+      tel,
+      estText('perfil_email', 'E-mail de contato', perfil.email, { type: 'email', inputMode: 'email', placeholder: 'contato@sualoja.com.br', autocomplete: 'email' }),
+      estText('perfil_instagram', 'Instagram', perfil.instagram, { placeholder: 'sualoja (sem @)', hint: 'Só o nome de usuário. Se colar o link, ajustamos.' }),
+      estText('perfil_facebook', 'Facebook (link)', perfil.facebook, { placeholder: 'https://facebook.com/sualoja' }),
+      estText('perfil_site', 'Site (link)', perfil.site, { placeholder: 'https://sualoja.com.br' }),
+    ]);
+
+    /* ---- 4. Endereço ---- */
+    const cep = estText('perfil_cep', 'CEP', end.cep, { inputMode: 'numeric', placeholder: '00000-000', autocomplete: 'postal-code' });
+    estMask(cep.querySelector('input'), estMaskCep);
+    const uf = field('perfil_uf', 'UF', el('select', { id: 'perfil_uf', name: 'perfil_uf', autocomplete: 'address-level1' }, [
+      el('option', { value: '', text: 'Selecione' }),
+      ...EST_UFS.map((value) => el('option', { value, text: value, selected: end.uf === value })),
+    ]));
+    const endereco = estCard('est-endereco', 'Endereço da loja', 'Aparece para o cliente que escolhe retirar o pedido. Deixe vazio se atende só por entrega.', [
+      cep,
+      estText('perfil_logradouro', 'Rua / Avenida', end.logradouro, { maxlength: '120', autocomplete: 'address-line1' }),
+      estText('perfil_numero', 'Número', end.numero, { maxlength: '12', placeholder: '123 ou S/N' }),
+      estText('perfil_complemento', 'Complemento', end.complemento, { maxlength: '60', placeholder: 'Loja 2, sala 5...' }),
+      estText('perfil_bairro', 'Bairro', end.bairro, { maxlength: '60' }),
+      estText('perfil_cidade', 'Cidade', end.cidade, { maxlength: '60', autocomplete: 'address-level2' }),
+      uf,
+      estText('perfil_referencia', 'Ponto de referência', end.referencia, { full: true, maxlength: '120', placeholder: 'Em frente à praça, ao lado da farmácia...' }),
+      estText('perfil_mapa_url', 'Link do mapa (Google Maps)', end.mapa_url, { full: true, placeholder: 'https://maps.google.com/...', hint: 'Abre o mapa quando o cliente toca em "Como chegar".' }),
+    ]);
+
+    /* ---- 5. Atendimento ---- */
+    const atendimento = estCard('est-atendimento', 'Atendimento', 'Horários, status e regras do pedido.', [
+      field('tema_status_loja_modo', 'Status da loja', el('select', { id: 'tema_status_loja_modo' }, [
+        ['auto', 'Automático (segue o horário)'],
+        ['aberto', 'Forçar aberto'],
+        ['fechado', 'Forçar fechado (pausar pedidos)'],
+      ].map(([value, text]) => el('option', { value, text, selected: (tema.status_loja_modo || 'auto') === value }))), true),
+      el('div', { className: 'full' }, [
+        el('strong', { className: 'est-sub', text: 'Horário de funcionamento' }),
+        el('p', { className: 'hint', text: 'A loja mostra "Aberto" ou "Fechado" automaticamente, no horário de Brasília. Desmarque os dias em que não abre.' }),
+        temaHorarioEditor(tema.horario_funcionamento),
+      ]),
+      estText('tema_pedido_minimo', 'Pedido mínimo (R$)', tema.pedido_minimo != null ? String(tema.pedido_minimo).replace('.', ',') : '', { inputMode: 'decimal', placeholder: '30,00' }),
+      estText('perfil_tempo_preparo', 'Tempo de preparo', ate.tempo_preparo, { maxlength: '40', placeholder: '20 a 30 min' }),
+      estText('tema_prazo_texto', 'Aviso de prazo (texto na loja)', tema.prazo_texto, { full: true, maxlength: '80', placeholder: 'Encomenda com 48h' }),
+    ]);
+
+    /* ---- 6. Entrega e pagamento ---- */
+    const formas = el('div', { className: 'est-pay full' }, EST_FORMAS_PAGAMENTO.map(([id, label]) => el('label', { className: 'status-toggle' }, [
+      el('input', { type: 'checkbox', id: `perfil_pag_${id}`, checked: (pag.formas || []).includes(id) }),
+      el('span', { text: label }),
+    ])));
+    const entrega = estCard('est-entrega', 'Entrega e pagamento', 'Como o cliente recebe e como paga. O pagamento é combinado direto com a loja.', [
+      estToggle('perfil_aceita_retirada', 'Aceito retirada no balcão', ate.aceita_retirada !== false),
+      estToggle('perfil_aceita_entrega', 'Aceito entrega', ate.aceita_entrega !== false),
+      estText('perfil_taxa_entrega', 'Taxa de entrega (R$)', estMoney(ate.taxa_entrega), { inputMode: 'decimal', placeholder: '6,00', hint: 'Vazio = "a combinar". Zero = entrega grátis.' }),
+      estText('perfil_gratis_acima', 'Entrega grátis acima de (R$)', estMoney(ate.entrega_gratis_acima), { inputMode: 'decimal', placeholder: '80,00' }),
+      estText('perfil_tempo_entrega', 'Tempo de entrega', ate.tempo_entrega, { maxlength: '40', placeholder: '30 a 45 min' }),
+      estText('perfil_area_entrega', 'Bairros e regiões atendidos', ate.area_entrega, { full: true, maxlength: '240', placeholder: 'Centro, Jardim América, Vila Nova' }),
+      el('div', { className: 'full' }, [el('strong', { className: 'est-sub', text: 'Formas de pagamento aceitas' }), formas]),
+      estText('perfil_pag_obs', 'Observação sobre pagamento', pag.observacao, { full: true, maxlength: '120', placeholder: 'Ex.: troco para até R$ 100' }),
+    ]);
+
+    /* ---- 7. Dados internos ---- */
+    const cnpj = estText('perfil_cnpj', 'CNPJ', interno.cnpj ? estMaskCnpj(interno.cnpj) : '', { inputMode: 'numeric', placeholder: '00.000.000/0000-00' });
+    estMask(cnpj.querySelector('input'), estMaskCnpj);
+    const internos = estCard('est-interno', 'Dados internos', 'Só você e a equipe veem. Nunca aparecem na loja.', [
+      estText('perfil_razao_social', 'Razão social', interno.razao_social, { full: true, maxlength: '120' }),
+      cnpj,
+      estText('perfil_responsavel', 'Responsável', interno.responsavel, { maxlength: '80', autocomplete: 'name' }),
+      estText('perfil_email_contato', 'E-mail para avisos do sistema', interno.email_contato, { full: true, type: 'email', inputMode: 'email', autocomplete: 'email' }),
+    ]);
+
+    /* ---- Barra de salvar (fixa) ---- */
+    const bar = el('div', { className: 'est-savebar' }, [dirtyNote, saveBtn]);
+
+    root.append(summary, nav, el('div', { className: 'est-sections' }, [identidade, aparencia, contato, endereco, atendimento, entrega, internos]), bar);
+
+    const setDirty = (dirty) => {
+      root.classList.toggle('is-dirty', dirty);
+      dirtyNote.textContent = dirty ? 'Há alterações não salvas' : 'Tudo salvo';
+    };
+    root.addEventListener('input', () => { setDirty(true); refreshPreview(); });
+    root.addEventListener('change', () => { setDirty(true); refreshPreview(); });
+    window.setTimeout(refreshPreview, 0);
+
+    // Destaca a seção visível na navegação.
+    if ('IntersectionObserver' in window) {
+      window.setTimeout(() => {
+        const buttons = new Map(Array.from(nav.querySelectorAll('[data-est]')).map((btn) => [btn.dataset.est, btn]));
+        const observer = new IntersectionObserver((entries) => {
+          entries.forEach((entry) => {
+            if (!entry.isIntersecting) return;
+            buttons.forEach((btn) => btn.classList.remove('is-active'));
+            buttons.get(entry.target.id)?.classList.add('is-active');
+          });
+        }, { rootMargin: '-20% 0px -65% 0px' });
+        EST_SECTIONS.forEach(([id]) => { const node = document.getElementById(id); if (node) observer.observe(node); });
+      }, 0);
+    }
+
+    saveBtn.addEventListener('click', async () => {
+      const val = (id) => document.getElementById(id)?.value ?? '';
+      const checked = (id) => document.getElementById(id)?.checked === true;
+      saveBtn.disabled = true;
+      saveBtn.textContent = 'Salvando…';
+      try {
+        await request('/api/admin/empresa', {
+          method: 'POST',
+          body: JSON.stringify({
+            acao: 'salvar_tema',
+            dados: {
+              nome_exibicao: val('tema_nome_exibicao'),
+              nome_fantasia: val('tema_nome_exibicao'),
+              cor_primaria: val('tema_cor_primaria'),
+              cor_primaria_escura: val('tema_cor_primaria_escura'),
+              cor_fundo: val('tema_cor_fundo'),
+              cor_texto: val('tema_cor_texto'),
+              cor_destaque: val('tema_cor_destaque'),
+              logo_topo_url: val('tema_logo_topo_url'),
+              logo_favicon_url: val('tema_logo_topo_url'),
+              whatsapp_telefone: val('tema_whatsapp_telefone'),
+              segmento: val('tema_segmento'),
+              layout_cardapio: val('tema_layout_cardapio') || 'lista',
+              mostrar_descricao: document.getElementById('tema_mostrar_descricao')?.checked !== false,
+              mostrar_selo: document.getElementById('tema_mostrar_selo')?.checked !== false,
+              prazo_texto: val('tema_prazo_texto'),
+              banner_texto: val('tema_banner_texto'),
+              pedido_minimo: val('tema_pedido_minimo'),
+              status_loja_modo: val('tema_status_loja_modo') || 'auto',
+              horario_funcionamento: readTemaHorario(),
+              perfil: {
+                slogan: val('perfil_slogan'),
+                descricao: val('perfil_descricao'),
+                telefone: val('perfil_telefone'),
+                email: val('perfil_email'),
+                instagram: val('perfil_instagram'),
+                facebook: val('perfil_facebook'),
+                site: val('perfil_site'),
+                endereco: {
+                  cep: val('perfil_cep'),
+                  logradouro: val('perfil_logradouro'),
+                  numero: val('perfil_numero'),
+                  complemento: val('perfil_complemento'),
+                  bairro: val('perfil_bairro'),
+                  cidade: val('perfil_cidade'),
+                  uf: val('perfil_uf'),
+                  referencia: val('perfil_referencia'),
+                  mapa_url: val('perfil_mapa_url'),
+                },
+                atendimento: {
+                  aceita_retirada: checked('perfil_aceita_retirada'),
+                  aceita_entrega: checked('perfil_aceita_entrega'),
+                  taxa_entrega: val('perfil_taxa_entrega'),
+                  entrega_gratis_acima: val('perfil_gratis_acima'),
+                  tempo_entrega: val('perfil_tempo_entrega'),
+                  tempo_preparo: val('perfil_tempo_preparo'),
+                  area_entrega: val('perfil_area_entrega'),
+                },
+                pagamento: {
+                  formas: EST_FORMAS_PAGAMENTO.filter(([id]) => checked(`perfil_pag_${id}`)).map(([id]) => id),
+                  observacao: val('perfil_pag_obs'),
+                },
+                interno: {
+                  razao_social: val('perfil_razao_social'),
+                  cnpj: val('perfil_cnpj'),
+                  responsavel: val('perfil_responsavel'),
+                  email_contato: val('perfil_email_contato'),
+                },
+              },
+            },
+          }),
+        });
+        viewCache.invalidateAll();
+        toast('Dados do estabelecimento salvos.');
+        await refreshView();
+      } catch (error) {
+        toast(error.message || 'Não foi possível salvar.', false);
+        saveBtn.disabled = false;
+        saveBtn.textContent = 'Salvar alterações';
+      }
+    });
+
+    return root;
+  }
+
+  function estGo(id) {
+    const node = document.getElementById(id);
+    if (!node) return;
+    node.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    const focusable = node.querySelector('input:not([type="checkbox"]):not([type="file"]):not([type="color"]), select, textarea');
+    window.setTimeout(() => { try { focusable?.focus({ preventScroll: true }); } catch { /* ignore */ } }, 350);
   }
 
   function empresaPreviewPath(item) {
@@ -1782,11 +2426,6 @@ import {
           name: 'cor_primaria',
           value: '#800020',
         })),
-        field('emp_fonte', 'Fonte', el('input', {
-          id: 'emp_fonte',
-          name: 'fonte_titulo',
-          value: 'Nunito',
-        })),
       ].filter(Boolean),
       submitLabel: editing ? 'Salvar alterações' : 'Criar empresa',
       onClose: () => formDialog.close(),
@@ -1864,7 +2503,7 @@ import {
       size: 'medium',
       children: [
         field('url_imagem', 'URL da imagem', input('url_imagem', { value: url || '' })),
-        field('arquivo_imagem', 'Upload local', el('input', { id: 'arquivo_imagem', type: 'file', accept: 'image/jpeg,image/png,image/webp' })),
+        field('arquivo_imagem', 'Upload local', el('input', { id: 'arquivo_imagem', type: 'file', accept: IMAGE_FILE_ACCEPT })),
         field('texto_alternativo', 'Texto alternativo', input('texto_alternativo', { value: alt || '' })),
         el('img', { id: 'imagePreview', className: 'preview hidden', alt: '' }),
         el('input', { type: 'hidden', id: 'origem_imagem', value: 'url' }),
@@ -2164,19 +2803,56 @@ import {
     ])));
   }
 
+  const RELEASE_ORIGEM_LABEL = Object.freeze({
+    git: 'Integração Git',
+    cli: 'CLI (vercel deploy), sem versão do Git',
+    local: 'Execução local',
+  });
+
+  function shortSha(sha) {
+    const value = String(sha || '').trim();
+    return value ? value.slice(0, 7) : '';
+  }
+
+  function infoRow(label, value, { muted = false } = {}) {
+    return el('p', { className: muted ? 'release-info muted' : 'release-info' }, [
+      el('span', { className: 'release-info__label', text: `${label}: ` }),
+      el('span', { text: value == null || value === '' ? '—' : String(value) }),
+    ]);
+  }
+
+  function syncNotice(producao, homolog) {
+    if (producao.sincronia === 'em_dia') {
+      return el('p', { className: 'release-sync is-ok', text: 'Produção já está na versão homologada. Nada a publicar.' });
+    }
+    if (producao.sincronia === 'pendente') {
+      return el('p', { className: 'release-sync is-pending', text: `Há uma versão homologada (${shortSha(homolog.git_sha)}) diferente da que está em produção.` });
+    }
+    return el('p', { className: 'release-sync is-unknown', text: 'Não dá para comparar as versões: a homologação atual não tem versão do Git.' });
+  }
+
   function renderPublications() {
     const data = state.publicacoes || {};
     const homolog = data.homolog || {};
     const producao = data.producao || {};
-    const homologOnline = Boolean(homolog.database_status || homolog.git_sha);
-    const prodOnline = producao.pronta === true;
-    const canUpdate = canEnableProductionUpdateButton({
+    const homologOnline = homolog.database_status === 'conectado';
+    const prodReady = producao.pronta === true;
+    const emDia = producao.sincronia === 'em_dia';
+    const canUpdate = !emDia && canEnableProductionUpdateButton({
       session: currentSession(),
       producao,
       dryRunStatus: state.promotionDryRun?.status,
     });
-    const blockedTitle = 'Produção ainda não está habilitada para promoção.';
-    views.publications.replaceChildren(
+    let blockedTitle = 'Valide a promoção antes de atualizar a produção.';
+    if (emDia) blockedTitle = 'Produção já está na versão homologada.';
+    else if (!prodReady) blockedTitle = producao.mensagem || 'Produção ainda não está habilitada para promoção.';
+    const publicada = producao.ultima_publicacao || null;
+    const migrations = Array.isArray(homolog.migrations)
+      ? (homolog.migrations.join(', ') || 'nenhuma registrada')
+      : 'sem permissão de leitura (protegido no banco)';
+    const bloqueiosExtras = (producao.bloqueios || []).filter((item) => item !== producao.mensagem);
+    // replaceChildren escreve "null" na tela para partes ausentes: só entram os nós existentes.
+    const partes = [
       pageHeading('publications'),
       el('div', { className: 'release-flow' }, [
         el('article', { className: 'card release-card' }, [
@@ -2185,30 +2861,44 @@ import {
             el('strong', { text: 'HOMOLOGAÇÃO' }),
             el('span', { className: homologOnline ? 'badge badge-ok' : 'badge badge-off', text: homologOnline ? 'Online' : 'Indisponível' }),
           ]),
-          el('p', { className: 'release-version', text: `Versão homologada: ${homolog.git_sha || '—'}` }),
-          shaCopyRow(homolog.git_sha),
-          el('p', { text: `Vercel: ${homolog.vercel_status || '—'}` }),
-          el('p', { text: `Database: ${homolog.database_status || '—'}` }),
-          el('p', { text: `Migrations: ${(homolog.migrations || []).join(', ') || '—'}` }),
-          el('p', { text: `Categorias ativas: ${homolog.categorias_ativas ?? 0}` }),
-          el('p', { text: `Produtos ativos: ${homolog.produtos_ativos ?? 0}` }),
-          el('p', { text: `Última alteração: ${formatDate(homolog.ultima_alteracao_catalogo)}` }),
+          homolog.git_sha
+            ? shaCopyRow(homolog.git_sha, 'Versão homologada')
+            : el('div', { className: 'release-warning', role: 'note' }, [
+              el('strong', { text: 'Versão homologada: sem versão do Git' }),
+              el('p', { text: 'Esta homologação foi publicada pela CLI (vercel deploy). A produção é montada a partir do GitHub, então só versões publicadas pela integração Git podem ser promovidas.' }),
+            ]),
+          infoRow('Origem', RELEASE_ORIGEM_LABEL[homolog.origem] || homolog.origem),
+          homolog.git_ref ? infoRow('Branch', homolog.git_ref) : null,
+          homolog.commit_mensagem ? infoRow('Commit', homolog.commit_mensagem) : null,
+          homolog.deployment_url ? infoRow('Deployment', homolog.deployment_url) : null,
+          infoRow('Banco', homolog.database_status),
+          infoRow('Migrations', migrations, { muted: !Array.isArray(homolog.migrations) }),
+          infoRow('Categorias ativas', homolog.categorias_ativas ?? 0),
+          infoRow('Produtos ativos', homolog.produtos_ativos ?? 0),
+          infoRow('Última alteração do catálogo', formatDate(homolog.ultima_alteracao_catalogo)),
         ]),
         el('div', { className: 'release-arrow', 'aria-hidden': 'true', text: '→' }),
         el('article', { className: 'card release-card' }, [
           el('div', { className: 'env-status' }, [
-            el('span', { className: `status-dot ${prodOnline ? 'is-online' : 'is-offline'}`, 'aria-hidden': 'true' }),
+            el('span', { className: `status-dot ${prodReady ? 'is-online' : 'is-offline'}`, 'aria-hidden': 'true' }),
             el('strong', { text: 'PRODUÇÃO' }),
-            el('span', { className: prodOnline ? 'badge badge-ok' : 'badge badge-off', text: producao.badge || 'BLOQUEADA' }),
+            el('span', { className: prodReady ? 'badge badge-ok' : 'badge badge-off', text: producao.badge || 'BLOQUEADA' }),
           ]),
-          el('p', { text: `Status: ${producao.status || 'Produção não habilitada'}` }),
-          shaCopyRow(producao.git_sha),
+          infoRow('Promoção', producao.status || 'Produção não habilitada'),
+          publicada?.git_sha
+            ? shaCopyRow(publicada.git_sha, 'Versão em produção')
+            : infoRow('Versão em produção', 'nenhuma publicação registrada'),
+          publicada ? infoRow('Publicada em', `${formatDate(publicada.data)}${publicada.usuario ? ` por ${publicada.usuario}` : ''}`) : null,
+          publicada?.deployment_id ? infoRow('Deployment', publicada.deployment_id, { muted: true }) : null,
+          syncNotice(producao, homolog),
           el('p', { className: 'muted', text: producao.mensagem || 'Prepare o ambiente de produção antes de liberar a promoção.' }),
-          (producao.bloqueios || []).length
-            ? el('ul', { className: 'release-blocks' }, producao.bloqueios.map((item) => el('li', { text: item })))
+          // A mensagem acima já mostra o primeiro bloqueio: a lista traz só os demais (sem repetir).
+          bloqueiosExtras.length
+            ? el('ul', { className: 'release-blocks' }, bloqueiosExtras.map((item) => el('li', { text: item })))
             : null,
         ]),
       ]),
+      el('p', { className: 'muted release-scope', text: 'A promoção publica o código do sistema. Produtos, preços, pedidos e usuários de cada ambiente ficam no próprio banco e não são copiados.' }),
       el('div', { className: 'toolbar release-actions' }, [
         el('button', { className: 'btn btn-ghost', type: 'button', text: 'Validar promoção', onClick: validatePromo }),
         el('button', {
@@ -2216,11 +2906,13 @@ import {
           type: 'button',
           text: 'Atualizar produção',
           disabled: !canUpdate,
-          title: canUpdate ? 'Atualizar produção com o SHA homologado' : blockedTitle,
+          title: canUpdate ? 'Atualizar produção com a versão homologada' : blockedTitle,
           onClick: updateProduction,
         }),
       ]),
-      el('p', { className: 'muted', text: 'Agendamento disponível após habilitar produção.' }),
+      el('p', { className: 'muted', text: producao.habilitada
+        ? 'Agendamento automático ainda não disponível: a atualização de produção é feita manualmente, acima.'
+        : 'Agendamento disponível após habilitar produção.' }),
       state.promotionDryRun
         ? el('article', { className: 'card' }, [
           el('span', { text: 'Validação da promoção' }),
@@ -2236,20 +2928,26 @@ import {
         (data.publicacoes || []).length
           ? el('div', { className: 'pub-timeline' }, data.publicacoes.map((item) => {
             const resumo = publicationResumo(item);
+            const release = resumo.release || {};
+            const titulo = { publicar: 'Atualização de produção', validar: 'Validação', agendar: 'Agendamento' }[resumo.acao]
+              || item.tipo_publicacao || 'Publicação';
             return el('article', { className: 'pub-timeline-item' }, [
               el('div', { className: 'pub-timeline-head' }, [
                 el('span', { className: `badge ${publicationBadgeClass(item.status_publicacao)}`, text: publicationStatusLabel(item.status_publicacao) }),
-                el('strong', { text: item.tipo_publicacao || resumo.acao || 'Publicação' }),
+                el('strong', { text: titulo }),
               ]),
-              el('p', { text: formatDate(item.data_criacao || item.data_agendada) }),
+              el('p', { text: formatDate(item.data_fim || item.data_criacao || item.data_agendada) }),
               el('p', { text: `Usuário: ${resumo.nome_usuario || item.id_usuario_admin || '—'}` }),
-              el('p', { text: `SHA: ${item.git_sha || '—'}` }),
+              el('p', { title: item.git_sha || '', text: `Versão: ${shortSha(item.git_sha) || '—'}` }),
+              release.deployment_id ? el('p', { className: 'muted', text: `Deployment: ${release.deployment_id}${release.post_verify ? ` · verificação ${release.post_verify === 'PASS' ? 'aprovada' : 'falhou'}` : ''}` }) : null,
+              release.rollback ? el('p', { className: 'release-sync is-pending', text: 'Requer verificação/reversão manual (ver runbook de release).' }) : null,
               el('p', { className: 'muted', text: item.mensagem_erro || 'Sem mensagem adicional.' }),
             ]);
           }))
           : emptyState('Nenhuma publicação registrada.'),
       ]),
-    );
+    ];
+    views.publications.replaceChildren(...partes.filter(Boolean));
   }
 
   async function validatePromo() {
@@ -2501,7 +3199,7 @@ import {
 
   // Mensagem de agendamento inválido próxima aos campos, com aria-invalid nos
   // inputs e foco no primeiro campo com erro ao tentar salvar (ver validateAgendamento).
-  function scheduleFields() {
+  function scheduleFields(initial) {
     const hoje = saoPauloDateTimeParts().data;
     const aplicarSelect = el('select', { id: 'aplicar', name: 'aplicar' }, [
       el('option', { value: 'agora', text: 'Agora' }),
@@ -2509,6 +3207,9 @@ import {
     ]);
     const dataInput = input('data_agendada', { type: 'date', min: hoje });
     const horaInput = input('hora_agendada', { type: 'time' });
+    if (initial?.data) dataInput.value = initial.data;
+    if (initial?.hora) horaInput.value = String(initial.hora).slice(0, 5);
+    if (initial?.aplicar === 'agendar') aplicarSelect.value = 'agendar';
     const dataField = field('data_agendada', 'Data *', dataInput);
     const horaField = field('hora_agendada', 'Hora *', horaInput);
     const erro = el('p', { className: 'form-error', role: 'alert', hidden: true });
@@ -2525,14 +3226,7 @@ import {
       dataField.classList.toggle('hidden', !agendar);
       horaField.classList.toggle('hidden', !agendar);
       erro.classList.toggle('hidden', !agendar);
-      if (agendar) {
-        dataInput.setAttribute('required', '');
-        horaInput.setAttribute('required', '');
-      } else {
-        dataInput.removeAttribute('required');
-        horaInput.removeAttribute('required');
-        limparErro();
-      }
+      if (!agendar) limparErro();
     }
 
     aplicarSelect.addEventListener('change', syncVisibility);
@@ -2557,7 +3251,7 @@ import {
     if (!form.aplicar || form.aplicar.value !== 'agendar') return null;
     const erro = form.querySelector('.form-error');
     const dataValor = String(form.data_agendada?.value || '');
-    const horaValor = String(form.hora_agendada?.value || '');
+    const horaValor = agendaClock(form.hora_agendada?.value);
     let mensagem = null;
     let campoFoco = null;
     if (!dataValor) {
@@ -2614,7 +3308,651 @@ import {
     formDialog.showModal();
   }
 
-  function openProductForm(product) {
+  function parseBrNumber(value) {
+    const raw = String(value || '').replace(/[^\d,.-]/g, '').trim();
+    if (!raw) return null;
+    const negative = raw.startsWith('-');
+    const unsigned = raw.replace(/-/g, '');
+    const normalized = unsigned.includes(',')
+      ? unsigned.replace(/\./g, '').replace(',', '.')
+      : unsigned;
+    const number = Number(normalized);
+    if (!Number.isFinite(number)) return null;
+    return negative ? -number : number;
+  }
+
+  function formatMoneyBr(value) {
+    return Number(value || 0).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
+  }
+
+  function moneyLabel(raw) {
+    const number = parseBrNumber(raw);
+    return number == null ? 'R$ 0,00' : formatMoneyBr(number);
+  }
+
+  function peSwitch(name, label, checked) {
+    const box = el('input', { type: 'checkbox', className: 'pe-switch', id: name ? `pe_${name}` : undefined });
+    box.checked = Boolean(checked);
+    if (name) box.name = name;
+    return el('div', { className: 'pe-switch-row' }, [
+      el('label', { htmlFor: name ? `pe_${name}` : undefined, text: label }),
+      box,
+    ]);
+  }
+
+  function peCheck(name, label, checked, id) {
+    const boxId = id || (name ? `pe_${name}` : undefined);
+    const box = el('input', { type: 'checkbox', id: boxId });
+    box.checked = Boolean(checked);
+    if (name) box.name = name;
+    return el('div', { className: 'pe-check' }, [
+      box,
+      el('label', { htmlFor: boxId, text: label }),
+    ]);
+  }
+
+  function salePack({ index, persisted, priceValue, promoValue, promoOn }) {
+    const nomeId = `emb_nome_${index}`;
+    const pesoId = `emb_peso_${index}`;
+    const precoId = persisted ? 'preco_normal' : `emb_preco_${index}`;
+    const promoId = persisted ? 'preco_promocional' : `emb_promo_${index}`;
+    const ativa = el('input', { type: 'checkbox', className: 'pe-switch', id: `emb_ativa_${index}` });
+    ativa.checked = true;
+    const preco = persisted
+      ? input(precoId, { required: true, inputmode: 'decimal', placeholder: '0,00', value: priceValue || '' })
+      : el('input', { id: precoId, inputmode: 'decimal', placeholder: '0,00', autocomplete: 'off' });
+    const promo = persisted
+      ? input(promoId, { inputmode: 'decimal', placeholder: '0,00', value: promoValue || '' })
+      : el('input', { id: promoId, inputmode: 'decimal', placeholder: '0,00', autocomplete: 'off' });
+    return el('article', { className: 'pe-pack' }, [
+      el('div', { className: 'pe-pack-head' }, [
+        el('strong', { text: `Embalagem ${index}` }),
+        el('div', { className: 'pe-check' }, [
+          ativa,
+          el('label', { htmlFor: `emb_ativa_${index}`, text: 'Ativa' }),
+        ]),
+      ]),
+      el('div', { className: 'pe-pack-grid' }, [
+        el('div', { className: 'field pe-span' }, [
+          el('label', { htmlFor: nomeId, text: 'Nome da embalagem' }),
+          el('input', { id: nomeId, placeholder: index === 1 ? 'Ex.: Pote' : 'Ex.: Pacote', autocomplete: 'off' }),
+        ]),
+        el('div', { className: 'field pe-kg-only' }, [
+          el('label', { htmlFor: pesoId, text: 'Peso (kg)' }),
+          el('input', { id: pesoId, inputmode: 'decimal', placeholder: '0,000', autocomplete: 'off' }),
+        ]),
+        el('div', { className: 'field' }, [
+          el('label', { id: `${precoId}_label`, htmlFor: precoId, text: persisted ? 'Preço por kg *' : 'Preço por kg' }),
+          preco,
+        ]),
+        el('div', { className: 'field' }, [
+          el('label', { id: `${promoId}_label`, htmlFor: promoId, text: 'Promo por kg' }),
+          promo,
+        ]),
+      ]),
+      el('div', { className: 'pe-pack-foot' }, [
+        persisted
+          ? peCheck('promocao_ativa', 'Promoção ativa', promoOn)
+          : peCheck('', 'Promoção ativa', false, 'emb_promo_ativa_2'),
+        el('span', { className: 'pe-total' }, [
+          document.createTextNode('Valor da embalagem '),
+          el('b', { id: `emb_total_${index}`, text: 'R$ 0,00' }),
+        ]),
+      ]),
+    ]);
+  }
+
+  function refreshProductSalePreview() {
+    const kg = document.getElementById('vendaKg')?.getAttribute('aria-pressed') === 'true';
+    const escolhe = Boolean(document.getElementById('cliente_escolhe')?.checked);
+    const nome = resourceForm.nome?.value?.trim() || 'Nome do produto';
+    const packs = [1, 2].flatMap((index) => {
+      const persisted = index === 1;
+      if (document.getElementById(`emb_ativa_${index}`)?.checked === false) return [];
+      const nomePack = document.getElementById(`emb_nome_${index}`)?.value?.trim() || `Embalagem ${index}`;
+      const peso = document.getElementById(`emb_peso_${index}`)?.value || '';
+      const preco = (persisted ? resourceForm.preco_normal?.value : document.getElementById(`emb_preco_${index}`)?.value) || '';
+      const promo = (persisted ? resourceForm.preco_promocional?.value : document.getElementById(`emb_promo_${index}`)?.value) || '';
+      const promoOn = persisted
+        ? Boolean(resourceForm.promocao_ativa?.checked)
+        : Boolean(document.getElementById('emb_promo_ativa_2')?.checked);
+      const shown = promoOn && parseBrNumber(promo) != null ? promo : preco;
+      const totalNode = document.getElementById(`emb_total_${index}`);
+      if (totalNode) {
+        const price = parseBrNumber(shown);
+        const weight = parseBrNumber(peso);
+        totalNode.textContent = price == null
+          ? 'R$ 0,00'
+          : formatMoneyBr(kg && weight != null ? weight * price : price);
+      }
+      return [{ nome: nomePack, shown }];
+    });
+    const nameNode = document.getElementById('waPreviewName');
+    const textNode = document.getElementById('waPreviewText');
+    const reply = document.getElementById('waPreviewReply');
+    const ask = document.getElementById('waPreviewAsk');
+    if (nameNode) nameNode.textContent = nome;
+    const suffix = kg ? '/kg' : '';
+    const lines = packs.map((pack, index) => `${index + 1} – ${pack.nome}: ${moneyLabel(pack.shown)}${suffix}`);
+    if (textNode) {
+      textNode.textContent = escolhe && lines.length
+        ? `Qual embalagem você prefere?\n${lines.join('\n')}`
+        : `Valor: ${lines[0] ? moneyLabel(packs[0].shown) + suffix : 'R$ 0,00'}`;
+    }
+    if (reply) reply.hidden = !(escolhe && lines.length > 1);
+    if (ask) ask.hidden = !kg;
+  }
+
+  function bindProductSalePreview() {
+    const unidade = document.getElementById('vendaUnidade');
+    const quilo = document.getElementById('vendaKg');
+    const setModo = (kg) => {
+      unidade?.setAttribute('aria-pressed', kg ? 'false' : 'true');
+      quilo?.setAttribute('aria-pressed', kg ? 'true' : 'false');
+      resourceForm.querySelectorAll('.pe-kg-only').forEach((node) => node.classList.toggle('hidden', !kg));
+      const label = (id, text) => {
+        const node = document.getElementById(id);
+        if (node) node.textContent = text;
+      };
+      label('preco_normal_label', kg ? 'Preço por kg *' : 'Preço *');
+      label('preco_promocional_label', kg ? 'Promo por kg' : 'Preço promocional');
+      label('emb_preco_2_label', kg ? 'Preço por kg' : 'Preço');
+      label('emb_promo_2_label', kg ? 'Promo por kg' : 'Preço promocional');
+      refreshProductSalePreview();
+    };
+    unidade?.addEventListener('click', () => setModo(false));
+    quilo?.addEventListener('click', () => setModo(true));
+    resourceForm.addEventListener('input', refreshProductSalePreview);
+    resourceForm.addEventListener('change', refreshProductSalePreview);
+    setModo(true);
+  }
+
+  function bindImageDrop() {
+    const zone = document.getElementById('imageDrop');
+    const fileInput = resourceForm.arquivo_imagem;
+    if (!zone || !fileInput) return;
+    zone.addEventListener('dragover', (event) => {
+      event.preventDefault();
+      zone.classList.add('is-over');
+    });
+    zone.addEventListener('dragleave', () => zone.classList.remove('is-over'));
+    zone.addEventListener('drop', (event) => {
+      event.preventDefault();
+      zone.classList.remove('is-over');
+      const file = event.dataTransfer?.files?.[0];
+      if (!file || typeof DataTransfer === 'undefined') return;
+      const transfer = new DataTransfer();
+      transfer.items.add(file);
+      fileInput.files = transfer.files;
+      fileInput.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+  }
+
+  function agendaClock(value) {
+    const match = String(value || '').match(/^(\d{2}):(\d{2})/);
+    return match ? `${match[1]}:${match[2]}` : '';
+  }
+
+  function pendingProductSchedule(rows, productId) {
+    const matches = (rows || []).filter((row) => (
+      String(row?.status_alteracao || '').toUpperCase() === 'AGENDADA'
+      && String(row?.tipo_entidade || '').toUpperCase() === 'PRODUTO'
+      && String(row?.id_registro || '') === String(productId)
+    ));
+    matches.sort((a, b) => String(b.data_criacao || '').localeCompare(String(a.data_criacao || '')));
+    return matches[0] || null;
+  }
+
+  function scheduledProductView(product, schedule) {
+    if (!product || !schedule) return product;
+    const dados = typeof schedule.dados_alteracao === 'string'
+      ? JSON.parse(schedule.dados_alteracao)
+      : (schedule.dados_alteracao || {});
+    const clock = dados.data_agendada && dados.hora_agendada
+      ? { data: String(dados.data_agendada), hora: agendaClock(dados.hora_agendada) }
+      : (schedule.data_vigencia ? saoPauloDateTimeParts(new Date(schedule.data_vigencia)) : { data: '', hora: '' });
+    return {
+      ...product,
+      nome_produto: dados.nome ?? product.nome_produto,
+      slug_produto: dados.slug ?? product.slug_produto,
+      descricao_produto: dados.descricao ?? product.descricao_produto,
+      id_categoria: dados.id_categoria ?? product.id_categoria,
+      ordem_exibicao: dados.ordem ?? product.ordem_exibicao,
+      destaque: dados.destaque === undefined ? product.destaque : dados.destaque,
+      ativo: dados.ativo === undefined ? product.ativo : dados.ativo,
+      url_imagem_principal: dados.url_imagem_principal ?? product.url_imagem_principal,
+      preco_normal: dados.preco_normal || product.preco_normal,
+      preco_promocional: dados.promocao_ativa === false ? '' : (dados.preco_promocional || product.preco_promocional),
+      promocao_ativa: dados.promocao_ativa === undefined ? product.promocao_ativa : Boolean(dados.promocao_ativa),
+      agendamento: clock.data && clock.hora ? { aplicar: 'agendar', data: clock.data, hora: clock.hora } : null,
+    };
+  }
+
+  async function openProductForm(product) {
+    // Novo produto e edição usam o mesmo layout em qualquer link de empresa.
+    let view = product;
+    if (product?.id_produto) {
+      try {
+        const payload = await request(`/api/admin/alteracoes-agendadas?status=AGENDADA&id_registro=${encodeURIComponent(product.id_produto)}`);
+        view = scheduledProductView(product, pendingProductSchedule(payload?.alteracoes, product.id_produto));
+      } catch {
+        view = product;
+      }
+    }
+    openProductFormEmbalagens(view);
+  }
+
+  const PRODUCT_ALERGENOS = ['Glúten', 'Leite', 'Ovos', 'Amendoim', 'Soja', 'Castanhas', 'Nozes', 'Peixe', 'Crustáceos', 'Gergelim', 'Mostarda', 'Sulfitos'];
+  const PRODUCT_EXTRA_PHOTOS = 3;
+
+  /** Envia uma foto adicional e preenche o campo de link, sem mexer na imagem principal pendente. */
+  async function uploadExtraPhoto(file, urlInput) {
+    const previous = state.pendingFile;
+    try {
+      const optimized = await optimizeImageFile(file);
+      state.pendingFile = optimized.file;
+      const url = await uploadSelectedImage();
+      if (urlInput) urlInput.value = url;
+    } catch (error) {
+      toast(error.message || 'Falha no envio da foto.', false);
+    } finally {
+      state.pendingFile = previous;
+    }
+  }
+
+  /** Cartão "Detalhes do produto": o que o cliente vê na tela cheia do produto (tudo opcional). */
+  function productDetailsSection(product) {
+    const detalhes = product?.detalhes || {};
+    const extras = Array.isArray(product?.imagens_extra) ? product.imagens_extra : [];
+    const areaField = (id, label, value, rows = 2) => field(
+      id,
+      label,
+      el('textarea', { id, name: id, rows: String(rows), text: value || '' }),
+      true,
+    );
+    const photos = Array.from({ length: PRODUCT_EXTRA_PHOTOS }, (_, index) => {
+      const number = index + 1;
+      const urlInput = input(`foto_extra_${number}`, { placeholder: 'https://... ou envie o arquivo', value: extras[index] || '' });
+      const fileInput = el('input', {
+        type: 'file',
+        accept: IMAGE_FILE_ACCEPT,
+        'aria-label': `Enviar foto adicional ${number}`,
+        onChange: async (event) => {
+          const file = event.target.files?.[0];
+          if (file) await uploadExtraPhoto(file, urlInput);
+        },
+      });
+      return field(`foto_extra_${number}`, `Foto adicional ${number}`, el('div', { className: 'pe-extra-photo' }, [urlInput, fileInput]), true);
+    });
+    return el('section', { className: 'pe-card pe-details' }, [
+      el('h3', { text: 'Detalhes do produto' }),
+      el('p', { className: 'pe-sub', text: 'Aparecem na tela cheia do produto na loja. Tudo é opcional.' }),
+      el('div', { className: 'form-grid' }, [
+        areaField('det_ingredientes', 'Ingredientes', detalhes.ingredientes, 2),
+        field('det_rendimento', 'Rendimento', input('det_rendimento', { maxlength: '60', placeholder: 'Rende ~12 unid.', value: detalhes.rendimento || '' })),
+        field('det_validade', 'Validade', input('det_validade', { maxlength: '60', placeholder: 'Validade 15 dias', value: detalhes.validade || '' })),
+        field('det_alergenos', 'Contém (alérgenos)', el('div', { className: 'pe-allergens' }, PRODUCT_ALERGENOS.map((name) => {
+          const label = checkbox('det_alergeno', name, (detalhes.alergenos || []).includes(name));
+          label.querySelector('input').value = name;
+          return label;
+        })), true),
+        field('det_tracos', 'Pode conter traços de (separe por vírgula)', input('det_tracos', { maxlength: '200', placeholder: 'Amendoim, Castanhas', value: (detalhes.contem_tracos || []).join(', ') }), true),
+        areaField('det_conservacao', 'Conservação', detalhes.conservacao, 2),
+        areaField('det_nutricional', 'Informação nutricional', detalhes.nutricional, 2),
+        areaField('det_ideias', 'Ideias para presentear', detalhes.ideias_presente, 2),
+        ...photos,
+      ]),
+    ]);
+  }
+
+  /* ---------- Opções do produto (ponto da carne, adicionais, tamanho...) ---------- */
+  const OPTION_PRESETS = [
+    { id: 'ponto-carne', label: 'Hamburgueria · Ponto da carne (obrigatório)', titulo: 'Ponto da carne', obrigatorio: true, max: 1,
+      itens: [['Mal passado', 0], ['Ao ponto', 0], ['Bem passado', 0]] },
+    { id: 'adicionais-burger', label: 'Hamburgueria · Adicionais (grátis ou pagos)', titulo: 'Adicionais', obrigatorio: false, max: 6,
+      itens: [['Bacon crocante', 400], ['Cheddar extra', 300], ['Ovo', 250], ['Cebola caramelizada', 200], ['Molho da casa', 0]] },
+    { id: 'tamanho', label: 'Qualquer segmento · Tamanho (obrigatório)', titulo: 'Tamanho', obrigatorio: true, max: 1,
+      itens: [['Pequeno', 0], ['Médio', 500], ['Grande', 1000]] },
+    { id: 'borda', label: 'Pizzaria · Borda recheada', titulo: 'Borda', obrigatorio: false, max: 1,
+      itens: [['Catupiry', 800], ['Cheddar', 800], ['Chocolate', 900]] },
+    { id: 'acai-acomp', label: 'Açaí · Acompanhamentos (até 3 grátis)', titulo: 'Acompanhamentos', obrigatorio: false, max: 3,
+      itens: [['Granola', 0], ['Banana', 0], ['Leite em pó', 0], ['Leite condensado', 0]] },
+    { id: 'acai-cobertura', label: 'Açaí · Coberturas pagas', titulo: 'Coberturas', obrigatorio: false, max: 3,
+      itens: [['Nutella', 600], ['Paçoca', 300], ['Morango', 400]] },
+    { id: 'proteina', label: 'Marmitaria · Proteína (obrigatório)', titulo: 'Proteína', obrigatorio: true, max: 1,
+      itens: [['Frango grelhado', 0], ['Bife acebolado', 300], ['Filé de peixe', 500]] },
+    { id: 'acompanhamento', label: 'Marmitaria · Acompanhamentos', titulo: 'Acompanhamentos', obrigatorio: false, max: 3,
+      itens: [['Farofa', 0], ['Vinagrete', 0], ['Ovo frito', 200]] },
+    { id: 'embalagem-presente', label: 'Confeitaria · Embalagem para presente', titulo: 'Embalagem', obrigatorio: false, max: 1,
+      itens: [['Caixa para presente', 800], ['Cartão com mensagem', 0]] },
+  ];
+
+  function centavosToInput(cents) {
+    const value = Number.isInteger(cents) ? cents : 0;
+    return value > 0 ? (value / 100).toFixed(2).replace('.', ',') : '';
+  }
+
+  function inputToCentavos(text) {
+    const clean = String(text || '').replace(/[^0-9,.-]/g, '').replace(/\./g, '').replace(',', '.');
+    const number = Number.parseFloat(clean);
+    return Number.isFinite(number) && number > 0 ? Math.round(number * 100) : 0;
+  }
+
+  function optionItemRow(item = {}) {
+    return el('div', { className: 'oe-item', 'data-opt-item': '' }, [
+      el('input', { type: 'text', className: 'oe-item__nome', maxlength: '60', placeholder: 'Nome da opção (ex.: Ao ponto)', 'aria-label': 'Nome da opção', value: item.nome || '' }),
+      el('input', { type: 'text', className: 'oe-item__preco', inputmode: 'decimal', placeholder: 'Grátis', 'aria-label': 'Valor adicional em reais (vazio = grátis)', value: centavosToInput(item.preco_centavos) }),
+      el('button', { type: 'button', className: 'oe-remove', 'aria-label': 'Remover opção', text: '×', onClick: (event) => event.currentTarget.closest('[data-opt-item]').remove() }),
+    ]);
+  }
+
+  function optionGroupCard(group = {}) {
+    const itensBox = el('div', { className: 'oe-items' }, (group.itens?.length ? group.itens : [{}]).map(optionItemRow));
+    return el('div', { className: 'oe-group', 'data-opt-group': '', 'data-group-id': group.id || '' }, [
+      el('div', { className: 'oe-group__head' }, [
+        el('input', { type: 'text', className: 'oe-group__titulo', maxlength: '60', placeholder: 'Título do grupo (ex.: Ponto da carne)', 'aria-label': 'Título do grupo de opções', value: group.titulo || '' }),
+        el('button', { type: 'button', className: 'oe-remove', 'aria-label': 'Remover grupo', text: '×', onClick: (event) => event.currentTarget.closest('[data-opt-group]').remove() }),
+      ]),
+      el('div', { className: 'oe-group__rules' }, [
+        el('label', { className: 'oe-check' }, [el('input', { type: 'checkbox', className: 'oe-group__obrig', checked: group.obrigatorio === true }), document.createTextNode('Cliente precisa escolher (obrigatório)')]),
+        el('label', { className: 'oe-max' }, [document.createTextNode('Máx. de escolhas '), el('input', { type: 'number', className: 'oe-group__max', min: '1', max: '14', value: String(group.max || 1), 'aria-label': 'Máximo de escolhas do grupo' })]),
+      ]),
+      itensBox,
+      el('button', { type: 'button', className: 'oe-add', text: '+ Adicionar opção', onClick: () => itensBox.appendChild(optionItemRow()) }),
+    ]);
+  }
+
+  /** Cartão "Opções do produto": ponto da carne, adicionais grátis ou pagos, tamanho etc. */
+  function productOptionsSection(product) {
+    const detalhes = product?.detalhes || {};
+    const grupos = Array.isArray(detalhes.opcoes) ? detalhes.opcoes : [];
+    const lista = el('div', { className: 'oe-groups', id: 'opcoesEditor' }, grupos.map(optionGroupCard));
+    const presetSelect = el('select', { id: 'opcoesModelo', 'aria-label': 'Adicionar modelo de opções' }, [
+      el('option', { value: '', text: 'Adicionar modelo pronto…' }),
+      ...OPTION_PRESETS.map((preset) => el('option', { value: preset.id, text: preset.label })),
+    ]);
+    presetSelect.addEventListener('change', () => {
+      const preset = OPTION_PRESETS.find((item) => item.id === presetSelect.value);
+      presetSelect.value = '';
+      if (!preset) return;
+      lista.appendChild(optionGroupCard({
+        titulo: preset.titulo,
+        obrigatorio: preset.obrigatorio,
+        max: preset.max,
+        itens: preset.itens.map(([nome, preco]) => ({ nome, preco_centavos: preco })),
+      }));
+    });
+    return el('section', { className: 'pe-card pe-options' }, [
+      el('h3', { text: 'Opções do produto' }),
+      el('p', { className: 'pe-sub', text: 'Ex.: ponto da carne (obrigatório) e adicionais grátis ou pagos. O valor das opções entra no total do pedido.' }),
+      lista,
+      el('div', { className: 'oe-actions' }, [
+        presetSelect,
+        el('button', { type: 'button', className: 'oe-add', text: '+ Novo grupo', onClick: () => lista.appendChild(optionGroupCard({})) }),
+      ]),
+      el('label', { className: 'oe-check oe-note' }, [
+        el('input', { type: 'checkbox', name: 'det_permite_observacao', checked: detalhes.permite_observacao === true }),
+        document.createTextNode('Permitir observação do cliente (ex.: sem cebola)'),
+      ]),
+    ]);
+  }
+
+  function collectProductOptions() {
+    const groups = Array.from(resourceForm.querySelectorAll('[data-opt-group]')).map((group) => ({
+      id: group.dataset.groupId || '',
+      titulo: group.querySelector('.oe-group__titulo')?.value || '',
+      obrigatorio: Boolean(group.querySelector('.oe-group__obrig')?.checked),
+      max: Number.parseInt(group.querySelector('.oe-group__max')?.value || '1', 10) || 1,
+      itens: Array.from(group.querySelectorAll('[data-opt-item]')).map((row) => ({
+        nome: row.querySelector('.oe-item__nome')?.value || '',
+        preco_centavos: inputToCentavos(row.querySelector('.oe-item__preco')?.value),
+      })),
+    }));
+    return { opcoes: groups, permite_observacao: Boolean(resourceForm.querySelector('[name="det_permite_observacao"]')?.checked) };
+  }
+
+  /** Lê o cartão de detalhes; undefined quando o formulário não o tem (não apaga nada). */
+  function collectProductDetails() {
+    if (!resourceForm.det_ingredientes) return {};
+    const alergenos = Array.from(resourceForm.querySelectorAll('input[name="det_alergeno"]:checked')).map((node) => node.value);
+    const imagensExtra = Array.from({ length: PRODUCT_EXTRA_PHOTOS }, (_, index) => String(resourceForm[`foto_extra_${index + 1}`]?.value || '').trim()).filter(Boolean);
+    return {
+      detalhes: {
+        ingredientes: resourceForm.det_ingredientes.value,
+        rendimento: resourceForm.det_rendimento?.value || '',
+        validade: resourceForm.det_validade?.value || '',
+        alergenos,
+        contem_tracos: resourceForm.det_tracos?.value || '',
+        conservacao: resourceForm.det_conservacao?.value || '',
+        nutricional: resourceForm.det_nutricional?.value || '',
+        ideias_presente: resourceForm.det_ideias?.value || '',
+        ...collectProductOptions(),
+      },
+      imagens_extra: imagensExtra,
+    };
+  }
+
+  function openProductFormEmbalagens(product) {
+    state.slugManual = Boolean(product?.slug_produto);
+    state.pendingFile = null;
+    const ativoInicial = product ? Boolean(product.ativo) : true;
+    const statusChip = el('span', {
+      id: 'productStatusChip',
+      className: ativoInicial ? 'pe-status' : 'pe-status is-off',
+      text: ativoInicial ? 'Ativo' : 'Inativo',
+    });
+    const options = (state.catalog.categorias || []).map((category) => el('option', {
+      value: category.id_categoria,
+      text: category.nome_categoria,
+      selected: product?.id_categoria === category.id_categoria,
+    }));
+    const fileInput = input('arquivo_imagem', { type: 'file', accept: IMAGE_FILE_ACCEPT, className: 'pe-file-input' });
+    const escolhe = el('input', { type: 'checkbox', className: 'pe-switch', id: 'cliente_escolhe' });
+    escolhe.checked = true;
+    resourceForm.replaceChildren(dialogFrame({
+      title: product ? 'Editar produto' : 'Novo produto',
+      submitLabel: product ? 'Salvar alterações' : 'Salvar produto',
+      size: 'product',
+      badge: statusChip,
+      children: [
+        el('input', { type: 'hidden', name: 'id_produto', value: product?.id_produto || '' }),
+        el('div', { className: 'pe' }, [
+          el('div', { className: 'pe-col' }, [
+            el('section', { className: 'pe-card pe-o1' }, [
+              el('h3', { text: 'Informações' }),
+              el('p', { className: 'pe-sub', text: 'Como o produto aparece no cardápio.' }),
+              el('div', { className: 'form-grid' }, [
+                field('nome', 'Nome *', input('nome', { required: true, value: product?.nome_produto || '' })),
+                field('slug', 'Slug *', input('slug', { required: true, value: product?.slug_produto || '' })),
+                field('id_categoria', 'Categoria *', el('select', { id: 'id_categoria', name: 'id_categoria', required: true }, [el('option', { value: '', text: 'Selecione' }), ...options])),
+                field('ordem', 'Ordem de exibição', input('ordem', { type: 'number', min: '0', value: String(product?.ordem_exibicao ?? 0) })),
+                field('descricao', 'Descrição', el('textarea', { id: 'descricao', name: 'descricao', rows: '3' }), true),
+              ]),
+            ]),
+            el('section', { className: 'pe-card pe-o3' }, [
+              el('h3', { text: 'Venda e preço' }),
+              el('p', { className: 'pe-sub', text: 'Escolha como vender e quais embalagens o cliente pode escolher no WhatsApp.' }),
+              el('div', { className: 'pe-label', text: 'Vender por' }),
+              el('div', { className: 'pe-seg', role: 'group', 'aria-label': 'Tipo de venda' }, [
+                el('button', { type: 'button', id: 'vendaUnidade', text: 'Unidade', 'aria-pressed': 'false' }),
+                el('button', { type: 'button', id: 'vendaKg', text: 'Quilo (kg)', 'aria-pressed': 'true' }),
+              ]),
+              el('div', { className: 'pe-switch-row pe-escolhe' }, [
+                el('label', { htmlFor: 'cliente_escolhe' }, [
+                  el('span', { className: 'pe-switch-title', text: 'Cliente escolhe a embalagem' }),
+                  el('span', { className: 'pe-switch-hint', text: 'Pergunta antes da quantidade' }),
+                ]),
+                escolhe,
+              ]),
+              el('div', { className: 'pe-packs' }, [
+                salePack({
+                  index: 1,
+                  persisted: true,
+                  priceValue: product?.preco_normal || '',
+                  promoValue: product?.preco_promocional || '',
+                  promoOn: Boolean(product?.promocao_ativa),
+                }),
+                salePack({ index: 2, persisted: false }),
+              ]),
+            ]),
+            productDetailsSection(product),
+            productOptionsSection(product),
+          ]),
+          el('div', { className: 'pe-col pe-side' }, [
+            el('section', { className: 'pe-card pe-o2' }, [
+              el('h3', { text: 'Imagem' }),
+              el('p', { className: 'pe-sub', text: 'Ela aparece no cardápio.' }),
+              el('div', { className: 'pe-drop', id: 'imageDrop' }, [
+                el('img', { id: 'imagePreview', className: 'preview hidden', alt: 'Pré-visualização da imagem' }),
+                el('p', { text: 'Arraste uma imagem aqui' }),
+                el('p', { text: 'JPEG, PNG, WebP, GIF, BMP ou AVIF' }),
+                el('button', { className: 'btn pe-file-btn', type: 'button', text: 'Escolher arquivo', onClick: () => fileInput.click() }),
+                el('p', { className: 'muted', id: 'imageOptimizeHint', text: 'As imagens grandes são redimensionadas automaticamente.' }),
+                fileInput,
+              ]),
+              field('url_imagem', 'Ou use um link (URL)', input('url_imagem', { placeholder: 'https://...', value: product?.url_imagem_principal || '' })),
+            ]),
+            el('section', { className: 'pe-card pe-o4' }, [
+              el('h3', { text: 'Disponibilidade' }),
+              el('p', { className: 'pe-sub', text: 'Quando e onde o produto aparece.' }),
+              peSwitch('destaque', 'Destaque', Boolean(product?.destaque)),
+              peSwitch('ativo', 'Ativo', ativoInicial),
+              product ? scheduleFields(product.agendamento) : null,
+            ]),
+            el('section', { className: 'pe-card pe-o5' }, [
+              el('h3', { text: 'Como o cliente vê no WhatsApp' }),
+              el('p', { className: 'pe-sub', text: 'Prévia da conversa.' }),
+              el('div', { className: 'pe-wa' }, [
+                el('div', { className: 'pe-bubble' }, [
+                  el('b', { id: 'waPreviewName', text: product?.nome_produto || 'Nome do produto' }),
+                  el('p', { id: 'waPreviewText' }),
+                ]),
+                el('div', { className: 'pe-bubble pe-bubble-me', id: 'waPreviewReply', text: '2' }),
+                el('div', { className: 'pe-bubble', id: 'waPreviewAsk', text: 'Quantos kg você quer?' }),
+              ]),
+            ]),
+          ]),
+        ]),
+      ],
+    }));
+    resourceForm.descricao.value = product?.descricao_produto || '';
+    bindSlugSync(resourceForm.nome, resourceForm.slug);
+    bindImagePreview();
+    bindImageDrop();
+    bindProductSalePreview();
+    resourceForm.ativo?.addEventListener('change', () => {
+      const on = Boolean(resourceForm.ativo.checked);
+      statusChip.textContent = on ? 'Ativo' : 'Inativo';
+      statusChip.classList.toggle('is-off', !on);
+    });
+    bindFormDirty(resourceForm);
+    resourceForm.dataset.kind = 'produto';
+    formDialog.showModal();
+  }
+
+  function productHistoryFacts(product) {
+    const oferta = product?.promocao_ativa
+      ? `Ativa ${product.preco_promocional || ''}`.trim()
+      : 'Sem oferta';
+    return [
+      ['Nome', product?.nome_produto || '—'],
+      ['Slug', product?.slug_produto || '—'],
+      ['Categoria', product?.nome_categoria || '—'],
+      ['Descrição', product?.descricao_produto || '—'],
+      ['Ordem', product?.ordem_exibicao == null ? '—' : String(product.ordem_exibicao)],
+      ['Ativo', product?.ativo === false ? 'Não' : 'Sim'],
+      ['Destaque', product?.destaque ? 'Sim' : 'Não'],
+      ['Imagem', product?.url_imagem_principal || '—'],
+      ['Valor de venda', product?.preco_normal ? `R$ ${product.preco_normal}` : '—'],
+      ['Oferta', oferta],
+      ['Cadastrado em', formatDate(product?.data_criacao)],
+      ['Alterado em', formatDate(product?.data_atualizacao)],
+    ];
+  }
+
+  function historyLineMatches(query, parts) {
+    if (!query) return true;
+    return parts.join(' ').toLowerCase().includes(query);
+  }
+
+  async function openProductHistory(product) {
+    const historyDialog = document.getElementById('historyDialog');
+    if (!historyDialog || !product) return;
+    let eventos = [];
+    try {
+      const payload = await request(`/api/admin/catalogo?historico=${encodeURIComponent(product.id_produto)}`);
+      eventos = payload?.eventos || [];
+    } catch {
+      eventos = [];
+    }
+    const facts = productHistoryFacts(product);
+    const results = el('div', { id: 'productHistoryResults', className: 'ph-layout' });
+    const search = el('input', {
+      className: 'search-input',
+      type: 'search',
+      id: 'productHistorySearch',
+      placeholder: 'Buscar na descrição e nos demais campos',
+      autocomplete: 'off',
+      onInput: (event) => paintHistory(event.target.value),
+      onSearch: (event) => paintHistory(event.target.value),
+    });
+    const paintHistory = (raw) => {
+      const query = String(raw || '').trim().toLowerCase();
+      const visibleFacts = facts.filter(([label, value]) => historyLineMatches(query, [label, value]));
+      const visibleEvents = eventos.filter((item) => historyLineMatches(query, [
+        item.usuario,
+        item.resumo,
+        item.acao,
+        ...(item.alteracoes || []).flatMap((change) => [change.campo, change.antes, change.depois]),
+      ]));
+      results.replaceChildren(
+        el('section', { className: 'pe-card' }, [
+          el('h3', { text: 'Cadastro atual' }),
+          el('p', { className: 'pe-sub', text: 'Valor de venda, oferta, descrição e os demais dados do produto.' }),
+          visibleFacts.length
+            ? el('dl', { className: 'ph-facts' }, visibleFacts.flatMap(([label, value]) => [
+              el('dt', { text: label }),
+              el('dd', { text: value }),
+            ]))
+            : el('p', { className: 'muted', text: 'Nenhum campo do cadastro corresponde à busca.' }),
+        ]),
+        el('section', { className: 'pe-card' }, [
+          el('h3', { text: 'Histórico cadastral' }),
+          el('p', { className: 'pe-sub', text: 'Quem alterou, quando, e o antes e depois de cada campo.' }),
+          visibleEvents.length
+            ? el('ul', { className: 'pe-history' }, visibleEvents.map((item) => el('li', {}, [
+              el('strong', { text: `${formatDate(item.quando)} · ${item.usuario || 'Usuário'}` }),
+              ...(item.alteracoes || []).map((change) => el('p', { text: `${change.campo}: ${change.antes} → ${change.depois}` })),
+              !(item.alteracoes || []).length && item.resumo ? el('p', { text: item.resumo }) : null,
+            ])))
+            : el('p', { className: 'muted', text: query ? 'Nenhuma alteração corresponde à busca.' : 'As próximas alterações ficam registradas aqui, com data e usuário.' }),
+        ]),
+      );
+    };
+    historyDialog.className = 'admin-dialog is-product';
+    historyDialog.replaceChildren(el('div', { className: 'dialog-body' }, [
+      el('header', { className: 'dialog-header' }, [
+        el('div', { className: 'dialog-heading' }, [
+          el('p', { className: 'eyebrow', text: 'Catálogo' }),
+          el('h2', { text: product.nome_produto || 'Histórico do produto' }),
+          el('p', { className: 'dialog-description', text: 'Histórico cadastral com todas as informações do produto.' }),
+        ]),
+        closeIconBtn(() => historyDialog.close()),
+      ]),
+      el('div', { className: 'dialog-fields ph-screen' }, [
+        search,
+        results,
+      ]),
+      el('footer', { className: 'dialog-actions' }, [
+        el('button', { className: 'btn btn-primary', type: 'button', text: 'Fechar', onClick: () => historyDialog.close() }),
+      ]),
+    ]));
+    paintHistory('');
+    historyDialog.showModal();
+    search.focus();
+  }
+
+  function openProductFormLegacy(product) {
     state.slugManual = Boolean(product?.slug_produto);
     state.pendingFile = null;
     const options = (state.catalog.categorias || []).map((category) => el('option', {
@@ -2652,7 +3990,8 @@ import {
             el('option', { value: 'arquivo', text: 'Enviar arquivo' }),
           ])),
           field('url_imagem', 'URL da imagem', input('url_imagem', { placeholder: 'https://... ou assets/...', value: product?.url_imagem_principal || '' })),
-          field('arquivo_imagem', 'Selecionar imagem do computador', input('arquivo_imagem', { type: 'file', accept: 'image/jpeg,image/png,image/webp' })),
+          field('arquivo_imagem', 'Selecionar imagem (JPEG, PNG, WebP, GIF, BMP, AVIF)', input('arquivo_imagem', { type: 'file', accept: IMAGE_FILE_ACCEPT })),
+          el('p', { className: 'muted', id: 'imageOptimizeHint', text: 'Imagens grandes são redimensionadas automaticamente para no máximo 2 MB.' }),
           el('img', { id: 'imagePreview', className: 'preview hidden', alt: 'Pré-visualização da imagem' }),
         ]),
         el('section', { className: 'form-section' }, [
@@ -2677,7 +4016,7 @@ import {
             checkbox('ativo', 'Ativo', product ? product.ativo : true),
           ]),
         ]),
-        product ? scheduleFields() : null,
+        product ? scheduleFields(product.agendamento) : null,
       ],
     }));
     resourceForm.descricao.value = product?.descricao_produto || '';
@@ -2722,12 +4061,15 @@ import {
       ? ['SUPER_ADMIN']
       : (isRootSuperAdminSession(session) ? ['SUPER_ADMIN', 'ADMIN', 'GESTOR'] : creatablePerfisFor(session));
     const perfis = user ? editPerfis : createPerfis;
+    // Novo usuário nasce com o menor acesso (a lista vai do maior para o menor: SUPER_ADMIN → ADMIN → GESTOR).
+    // Dar mais permissão exige escolher o perfil de propósito.
+    const perfilPadrao = user?.perfil_usuario || perfis[perfis.length - 1];
     const perfilSelect = el('select', { id: 'perfil', name: 'perfil', required: true }, perfis.map((perfil) => el('option', {
       value: perfil,
       text: perfilFormLabel(perfil),
-      selected: (user?.perfil_usuario || perfis[0]) === perfil,
+      selected: perfilPadrao === perfil,
     })));
-    const cred = user ? null : credentialFields(perfis[0]);
+    const cred = user ? null : credentialFields(perfilPadrao);
     if (cred) perfilSelect.addEventListener('change', () => cred.apply(perfilSelect.value));
     resourceForm.replaceChildren(dialogFrame({
       eyebrow: 'Gestão',
@@ -2782,8 +4124,9 @@ import {
     const urlInput = resourceForm.url_imagem;
     const fileInput = resourceForm.arquivo_imagem;
     const preview = document.getElementById('imagePreview');
+    const hint = document.getElementById('imageOptimizeHint');
     const updateUrl = () => {
-      const url = urlInput.value.trim();
+      const url = urlInput?.value?.trim?.() || '';
       if (isSafeImageUrl(url)) {
         preview.src = url;
         preview.classList.remove('hidden');
@@ -2792,24 +4135,37 @@ import {
         preview.classList.add('hidden');
       }
     };
-    urlInput.addEventListener('input', updateUrl);
-    fileInput.addEventListener('change', () => {
+    urlInput?.addEventListener('input', updateUrl);
+    fileInput?.addEventListener('change', async () => {
       const file = fileInput.files?.[0];
       if (!file) return;
-      if (!['image/jpeg', 'image/png', 'image/webp'].includes(file.type)) {
-        formError('Tipo de arquivo não permitido. Use JPEG, PNG ou WebP.');
+      formError('');
+      if (!isAcceptedImageFile(file)) {
+        formError('Tipo de arquivo não permitido. Use JPEG, PNG, WebP, GIF, BMP ou AVIF.');
         fileInput.value = '';
         return;
       }
-      if (file.size > 2 * 1024 * 1024) {
-        formError('A imagem deve ter no máximo 2 MB.');
+      try {
+        if (hint) hint.textContent = 'Otimizando imagem…';
+        const result = await optimizeImageFile(file);
+        state.pendingFile = result.file;
+        if (preview._objectUrl) URL.revokeObjectURL(preview._objectUrl);
+        preview._objectUrl = URL.createObjectURL(result.file);
+        preview.src = preview._objectUrl;
+        preview.classList.remove('hidden');
+        if (resourceForm.origem_imagem) resourceForm.origem_imagem.value = 'arquivo';
+        if (hint) {
+          hint.textContent = result.optimized
+            ? `Imagem redimensionada automaticamente (${Math.ceil(result.originalBytes / 1024)} KB → ${Math.ceil(result.bytes / 1024)} KB, máx. 2 MB).`
+            : 'Imagem pronta para envio (máx. 2 MB).';
+        }
+        if (result.optimized) toast('Imagem redimensionada automaticamente.');
+      } catch (error) {
+        state.pendingFile = null;
         fileInput.value = '';
-        return;
+        formError(error.message || 'Não foi possível preparar a imagem.');
+        if (hint) hint.textContent = 'Imagens grandes são redimensionadas automaticamente para no máximo 2 MB.';
       }
-      state.pendingFile = file;
-      preview.src = URL.createObjectURL(file);
-      preview.classList.remove('hidden');
-      resourceForm.origem_imagem.value = 'arquivo';
     });
     updateUrl();
   }
@@ -2845,10 +4201,24 @@ import {
     });
     const put = await fetch(signed.signed_upload_url, {
       method: 'PUT',
-      headers: { 'Content-Type': file.type, 'x-upsert': 'true' },
+      credentials: 'same-origin',
+      cache: 'no-store',
+      headers: {
+        'Content-Type': file.type || 'image/jpeg',
+        'x-upsert': 'true',
+        ...(signed.pasta ? { 'x-image-pasta': signed.pasta } : {}),
+        ...(signed.nome_arquivo || file.name ? { 'x-image-nome': signed.nome_arquivo || file.name } : {}),
+      },
       body: file,
     });
-    if (!put.ok) throw new Error('Falha no envio da imagem.');
+    if (!put.ok) {
+      let message = 'Falha no envio da imagem.';
+      try {
+        const errBody = await put.json();
+        if (errBody?.message) message = errBody.message;
+      } catch { /* ignore */ }
+      throw new Error(message);
+    }
     toast('Imagem enviada.');
     return signed.public_url;
   }
@@ -2877,27 +4247,28 @@ import {
           descricao: String(data.get('descricao') || ''),
           ordem: data.get('ordem'),
           ativo: resourceForm.ativo.checked,
-          aplicar: data.get('aplicar') || 'agora',
-          data_agendada: data.get('data_agendada'),
-          hora_agendada: data.get('hora_agendada'),
+          aplicar: resourceForm.aplicar?.value || data.get('aplicar') || 'agora',
+          data_agendada: resourceForm.data_agendada?.value || data.get('data_agendada') || '',
+          hora_agendada: agendaClock(resourceForm.hora_agendada?.value || data.get('hora_agendada')),
         });
       } else if (kind === 'produto') {
         const url = await uploadSelectedImage();
         await mutate('produto', data.get('id_produto') ? 'editar' : 'criar', data.get('id_produto') || undefined, {
-          id_categoria: String(data.get('id_categoria') || ''),
-          nome: String(data.get('nome') || ''),
-          slug: String(data.get('slug') || ''),
-          descricao: String(data.get('descricao') || ''),
-          preco_normal: String(data.get('preco_normal') || ''),
-          preco_promocional: String(data.get('preco_promocional') || ''),
-          promocao_ativa: resourceForm.promocao_ativa.checked,
+          id_categoria: String(resourceForm.id_categoria?.value || data.get('id_categoria') || ''),
+          nome: String(resourceForm.nome?.value || data.get('nome') || ''),
+          slug: String(resourceForm.slug?.value || data.get('slug') || ''),
+          descricao: String(resourceForm.descricao?.value || data.get('descricao') || ''),
+          preco_normal: String(resourceForm.preco_normal?.value || data.get('preco_normal') || ''),
+          preco_promocional: String(resourceForm.preco_promocional?.value || data.get('preco_promocional') || ''),
+          promocao_ativa: Boolean(resourceForm.promocao_ativa?.checked),
           url_imagem_principal: url,
-          destaque: resourceForm.destaque.checked,
-          ativo: resourceForm.ativo.checked,
-          ordem: data.get('ordem'),
-          aplicar: data.get('aplicar') || 'agora',
-          data_agendada: data.get('data_agendada'),
-          hora_agendada: data.get('hora_agendada'),
+          destaque: Boolean(resourceForm.destaque?.checked),
+          ativo: resourceForm.ativo ? Boolean(resourceForm.ativo.checked) : true,
+          ordem: resourceForm.ordem?.value || data.get('ordem'),
+          aplicar: resourceForm.aplicar?.value || data.get('aplicar') || 'agora',
+          data_agendada: resourceForm.data_agendada?.value || data.get('data_agendada') || '',
+          hora_agendada: agendaClock(resourceForm.hora_agendada?.value || data.get('hora_agendada')),
+          ...collectProductDetails(),
         });
       } else if (kind === 'usuario') {
         const id = data.get('id_usuario_admin');
@@ -2961,8 +4332,6 @@ import {
           dominio: dominio || null,
           whatsapp_telefone: String(data.get('whatsapp_telefone') || ''),
           cor_primaria: String(data.get('cor_primaria') || '#800020'),
-          fonte_titulo: String(data.get('fonte_titulo') || 'Nunito'),
-          fonte_corpo: String(data.get('fonte_titulo') || 'Nunito'),
         };
         const result = await request('/api/admin/empresa', {
           method: 'POST',
@@ -3090,7 +4459,16 @@ import {
     const empresa = payload?.empresa || null;
     const tema = payload?.tema || null;
     state.loginEmpresa = empresa;
+    state.loginTema = tema;
     if (empresa?.slug) state.loginEmpresaSlug = empresa.slug;
+    // Host da URL define o estabelecimento exibido no topo (login + sidebar).
+    if (empresa || tema) {
+      state.empresa = {
+        empresa: empresa || state.empresa?.empresa || null,
+        tema: tema || state.empresa?.tema || null,
+        empresas: state.empresa?.empresas || [],
+      };
+    }
     const nome = tema?.nome_exibicao || empresa?.nome_fantasia || 'Painel Administrativo';
     const logo = absoluteAssetUrl(tema?.logo_topo_url || tema?.logo_favicon_url);
     const brandEl = document.getElementById('loginBrand');
@@ -3098,8 +4476,14 @@ import {
     const hintEl = document.getElementById('loginEmpresaHint');
     const backEl = document.getElementById('loginBack');
     if (brandEl) brandEl.textContent = nome;
-    if (logoEl && logo) {
-      logoEl.src = logo;
+    if (logoEl) {
+      bindAdminLogo(logoEl);
+      if (logo) {
+        if (logoEl.getAttribute('src') !== logo) logoEl.src = logo;
+      } else {
+        logoEl.removeAttribute('src');
+        logoEl.hidden = true;
+      }
       logoEl.alt = nome;
     }
     if (hintEl) {
@@ -3122,6 +4506,7 @@ import {
       }
     }
     document.title = `${nome} | Painel Administrativo`;
+    renderSidebarBrand();
   }
 
   async function loadLoginEmpresaContext() {
@@ -3168,7 +4553,8 @@ import {
           empresas: state.empresa?.empresas || [],
         };
       }
-      renderAmbiente((await request('/api/admin/sessao').catch(() => null))?.ambiente);
+      rememberProductFormLayout(window.localStorage);
+      writeAdminLoggedHint(window.localStorage, true);
       await showApp();
     } catch (error) {
       loginError.hidden = false;
@@ -3220,23 +4606,33 @@ import {
     if (!shouldCloseDialogOnBackdrop(state.formDirty)) return;
     formDialog.close();
   });
+  document.getElementById('historyDialog')?.addEventListener('click', (event) => {
+    if (event.target === document.getElementById('historyDialog')) event.currentTarget.close();
+  });
   document.getElementById('sidebarCollapse')?.addEventListener('click', () => {
     const collapsed = !document.getElementById('appView').classList.contains('is-collapsed');
     applySidebarCollapsed(collapsed);
     writeSidebarCollapsed(window.localStorage, collapsed);
   });
 
+  // Dica de interface (não é autenticação): marca que este navegador já entrou no painel.
+  // A loja (produtos.js) usa só para mostrar o atalho "Painel administrativo" no menu lateral.
+  // A sessão real continua no cookie HttpOnly validado pelo servidor.
+  function writeAdminLoggedHint(storage, logged) {
+    try {
+      if (logged) storage.setItem('admin_logged_hint', '1');
+      else storage.removeItem('admin_logged_hint');
+    } catch { /* armazenamento indisponível: o atalho apenas não aparece */ }
+  }
+
   function showLogin() {
+    writeAdminLoggedHint(window.localStorage, false);
+    stopLiveOpsWatch();
     appView.classList.add('hidden');
     loginView.classList.remove('hidden');
     hideDataError();
     clearAdminData();
     loadLoginEmpresaContext().catch(() => {});
-  }
-
-  function renderAmbiente(codigo) {
-    const ambienteEl = document.getElementById('sidebarAmbiente');
-    if (ambienteEl) ambienteEl.textContent = ambienteLabel(codigo);
   }
 
   async function showApp() {
@@ -3245,6 +4641,41 @@ import {
     applySidebarCollapsed(readSidebarCollapsed(window.localStorage));
     applySessionChrome();
     setView(state.view);
+    syncLiveOpsWatch();
+    prefetchViewsWhenIdle();
+  }
+
+  // Pré-carrega em segundo plano, uma de cada vez e com o navegador ocioso, os dados das telas que o
+  // usuário pode abrir. Assim o primeiro clique em Vendas, Usuários etc. já mostra a tela pronta.
+  // Relatórios (consulta mais pesada) só carregam quando a tela é aberta.
+  const PREFETCH_VIEWS = ['products', 'sales', 'requests', 'branding', 'publications', 'users', 'audit', 'empresas'];
+  let prefetchToken = 0;
+
+  function prefetchViewsWhenIdle() {
+    const token = ++prefetchToken;
+    const session = currentSession();
+    const names = [...new Set(
+      PREFETCH_VIEWS
+        .filter((view) => canAccessView(view, session))
+        .flatMap((view) => VIEW_RESOURCES[view] || []),
+    )];
+    const idle = (fn) => (typeof window.requestIdleCallback === 'function'
+      ? window.requestIdleCallback(fn, { timeout: 2000 })
+      : window.setTimeout(fn, 250));
+    const wait = (ms) => new Promise((resolve) => { window.setTimeout(resolve, ms); });
+    (async () => {
+      await wait(1500); // a tela aberta tem prioridade
+      for (const name of names) {
+        if (token !== prefetchToken || !state.sessao || document.hidden) return;
+        if (viewCache.has(name, cacheKeyOf(name))) continue;
+        await new Promise((resolve) => { idle(resolve); });
+        try {
+          await loadResource(name, () => token === prefetchToken);
+        } catch {
+          // Pré-carga é só um adianto: erro aqui não aparece para o usuário (a tela tenta de novo ao abrir).
+        }
+      }
+    })();
   }
 
   function applySessaoPayload(payload) {
@@ -3265,16 +4696,30 @@ import {
         empresas: state.empresa?.empresas || [],
       };
     }
+    renderSidebarBrand();
     renderAdminUser();
   }
 
+  // Altura do cabeçalho fixo: barras fixas de cada tela (ex.: navegação de seções) ficam logo abaixo dele.
+  function syncAdminHeaderHeight() {
+    const header = document.querySelector('.admin-header');
+    if (!header) return;
+    const apply = () => document.documentElement.style.setProperty('--admin-header-h', `${Math.round(header.getBoundingClientRect().height)}px`);
+    apply();
+    if ('ResizeObserver' in window) new ResizeObserver(apply).observe(header);
+    window.addEventListener('resize', apply);
+  }
+  syncAdminHeaderHeight();
+
   async function boot() {
-    await loadLoginEmpresaContext().catch(() => {});
+    // Marca do estabelecimento e sessão em paralelo (antes uma esperava a outra: ~1 s a mais na abertura).
+    const empresaPronta = loadLoginEmpresaContext().catch(() => {});
     try {
       const sessao = await request('/api/admin/sessao');
+      await empresaPronta;
       applySessaoPayload(sessao);
       await showApp();
-      renderAmbiente(sessao.ambiente);
+      writeAdminLoggedHint(window.localStorage, true);
     } catch (error) {
       if (decideSessionErrorAction(error.status) === 'login') {
         showLogin();

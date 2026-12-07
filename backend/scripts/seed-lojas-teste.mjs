@@ -30,10 +30,31 @@ loadEnvFile(path.join(root, '.env.vercel.tmp'));
 loadEnvFile(path.join(root, 'backend', '.env'));
 loadEnvFile(path.join(root, '.env'));
 
-const url = process.env.DATABASE_URL || process.env.POSTGRES_URL || process.env.POSTGRES_PRISMA_URL;
+function connectionStringFromEnv() {
+  const direct = process.env.DATABASE_URL || process.env.POSTGRES_URL || process.env.POSTGRES_PRISMA_URL;
+  if (direct && !/SENSITIVE|REPLACE|changeme/i.test(direct)) return direct;
+  const host = process.env.DATABASE_HOST || process.env.DB_HOST;
+  const port = process.env.DATABASE_PORT || process.env.DB_PORT || '5432';
+  const database = process.env.DATABASE_NAME || process.env.DB_NAME;
+  const user = process.env.DATABASE_USER || process.env.DB_USER;
+  const password = process.env.DATABASE_PASSWORD || process.env.DB_PASSWORD;
+  if (!host || !database || !user || password == null || password === '') return '';
+  return `postgresql://${encodeURIComponent(user)}:${encodeURIComponent(password)}@${host}:${port}/${database}`;
+}
+
+const url = connectionStringFromEnv();
 if (!url || /SENSITIVE|REPLACE|changeme/i.test(url)) {
   console.error('DATABASE_URL ausente ou placeholder. Rode: npx vercel env pull .env.vercel.tmp --environment=production');
   process.exit(1);
+}
+
+function isLocalDatabase(connectionString) {
+  try {
+    const host = new URL(connectionString).hostname.toLowerCase();
+    return host === 'localhost' || host === '127.0.0.1';
+  } catch {
+    return false;
+  }
 }
 
 const EMPRESA_PADRAO = 'a0000000-0000-4000-8000-000000000001';
@@ -111,8 +132,8 @@ const LOJAS = [
 
 const pool = new pg.Pool({
   connectionString: url,
-  ssl: { rejectUnauthorized: false },
-  max: 1,
+  ssl: isLocalDatabase(url) ? false : { rejectUnauthorized: false },
+  max: 2,
 });
 
 async function q(client, sql, params = []) {
@@ -286,6 +307,17 @@ async function main() {
     for (const loja of LOJAS) {
       await upsertLoja(client, loja);
     }
+    await q(client, `
+      UPDATE public.tab_empresa
+      SET dominio = CASE slug
+        WHEN 'doce-aurora' THEN 'doce-aurora.pedidoprime.com.br'
+        WHEN 'padaria-norte' THEN 'padaria-norte.pedidoprime.com.br'
+        WHEN 'amanteigados-livia' THEN 'amanteigadoslivia.pedidoprime.com.br'
+        ELSE dominio
+      END,
+      data_atualizacao = now()
+      WHERE slug IN ('doce-aurora', 'padaria-norte', 'amanteigados-livia')
+    `);
     await client.query('COMMIT');
 
     const empresas = await pool.query(`
