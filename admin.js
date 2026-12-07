@@ -2941,6 +2941,9 @@ import {
               el('p', { title: item.git_sha || '', text: `Versão: ${shortSha(item.git_sha) || '—'}` }),
               release.deployment_id ? el('p', { className: 'muted', text: `Deployment: ${release.deployment_id}${release.post_verify ? ` · verificação ${release.post_verify === 'PASS' ? 'aprovada' : 'falhou'}` : ''}` }) : null,
               release.rollback ? el('p', { className: 'release-sync is-pending', text: 'Requer verificação/reversão manual (ver runbook de release).' }) : null,
+              release.post_sent === false && (release.detail || release.reason)
+                ? el('p', { className: 'muted', text: `Motivo técnico: ${release.detail || release.reason} (nada foi enviado à produção).` })
+                : null,
               el('p', { className: 'muted', text: item.mensagem_erro || 'Sem mensagem adicional.' }),
             ]);
           }))

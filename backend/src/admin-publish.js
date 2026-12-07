@@ -644,9 +644,19 @@ export async function promoteToProduction(queryable, dados = {}, session = {}, d
     if (outcomeUnknown) mensagem = 'Não foi possível confirmar o resultado do POST: o deployment de produção pode ter sido criado. Não repetir automaticamente; verificar na Vercel antes de nova tentativa.';
     // Pos-POST (incluindo falha generica) => post_sent + recuperacao manual. Pre-POST => post_sent=false.
     const postMayExist = outcomeUnknown || error?.postSent === true;
+    // Pré-POST: guarda o código e o texto do motivo para o diagnóstico (ex.: "API Vercel retornou HTTP 403 ao
+    // verificar acesso ao projeto"). Só textos fixos do ReleaseError (sem token, sem corpo de terceiros).
+    const preDetail = error?.name === 'ReleaseError' && typeof error.message === 'string'
+      ? error.message.slice(0, 200)
+      : null;
     const record = postMayExist
       ? postFailureRecord(error)
-      : { post_sent: false, previous_production_deployment_id: typeof error?.previousProductionDeploymentId === 'string' ? error.previousProductionDeploymentId : null };
+      : {
+        post_sent: false,
+        reason: typeof error?.code === 'string' ? error.code : 'release_failed',
+        detail: preDetail,
+        previous_production_deployment_id: typeof error?.previousProductionDeploymentId === 'string' ? error.previousProductionDeploymentId : null,
+      };
     const publicacao = await finalizePublicacao(queryable, reservationId, { status, mensagem, release: record }).catch(() => null);
     return {
       ok: false,
